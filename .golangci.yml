@@ -22,6 +22,12 @@ linters:
         linters:
           - errcheck
         text: '`fmt\.Fprint'
+      # A fake program of a test answers on the stdout of its process, as
+      # the program that it stands in for.
+      - path: _test\.go$
+        linters:
+          - forbidigo
+        source: os\.Stdout\)\)$
 
 formatters:
   enable:

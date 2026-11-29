@@ -1,0 +1,47 @@
+# The task coordinator of the plugin runner, through OpsTruss and a fake
+# orca in PATH: the coordinator terminal opens in work_dir, outside the
+# workspace, and a live one is kept.
+
+env HOME=$WORK/home
+env PATH=$WORK/bin:$PATH
+chmod 0755 bin/orca
+exec opstruss-flow init ws --team ENG --repo app=https://github.com/acme/app.git --dev $FLOW
+symlink ws/runner -> $FLOW/plugins/runner
+cd ws
+
+exec opstruss probe
+stdout 'handle=term_fake'
+grep '^terminal create --environment local --worktree path:'$WORK'/home/.local/state/opstruss-flow/ws/coordinator ' $HOME/orca.log
+grep '^repo add --environment local --path '$WORK'/home/.local/state/opstruss-flow/ws/coordinator --kind folder' $HOME/orca.log
+
+# A live coordinator is kept.
+exec opstruss probe --handle term_fake
+stdout 'handle=term_fake'
+grep -count=1 '^terminal create' $HOME/orca.log
+grep '^terminal show --environment local --terminal term_fake --json$' $HOME/orca.log
+
+-- ws/workflows/probe.yaml --
+uses:
+  runner: ../runner
+tasks:
+  probe:
+    inputs:
+      handle: {type: string, default: ''}
+    steps:
+      - id: c
+        runner.coordinator:
+          handle: ${{ inputs.handle }}
+          config: ${{ fromYAML(file('../opstruss-flow.yaml')) }}
+          root: ${{ opstruss.dir }}/..
+      - run: [echo, "handle=${{ steps.c.outputs.handle }}"]
+-- bin/orca --
+#!/bin/sh
+# The commands of Orca that the coordinator uses.
+echo "$*" >> "$HOME/orca.log"
+case "$1 $2" in
+"repo list") echo '{"ok":true,"result":{"repos":[]}}' ;;
+"repo add") echo '{"ok":true,"result":{"repo":{"id":"r1"}}}' ;;
+"terminal create") echo '{"ok":true,"result":{"terminal":{"handle":"term_fake"}}}' ;;
+"terminal show") echo '{"ok":true,"result":{"terminal":{"handle":"term_fake","connected":true}}}' ;;
+*) echo '{"ok":false,"error":{"code":"unknown","message":"fake orca"}}'; exit 1 ;;
+esac

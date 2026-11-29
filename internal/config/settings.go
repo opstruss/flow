@@ -1,6 +1,11 @@
 package config
 
-import "fmt"
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+)
 
 // Resolved are the settings that a stage runs with for an issue.
 type Resolved struct {
@@ -93,4 +98,33 @@ func (r *Repo) MergeMethod() string {
 		return "squash"
 	}
 	return r.Merge
+}
+
+// WorkDir is the folder of the clones, worktrees, and role folders of the
+// workspace at root, whose OpsTruss project is named project:
+// flow.work_dir, or $XDG_STATE_HOME/opstruss-flow/<project>, with
+// ~/.local/state for $XDG_STATE_HOME, and ~/Library/Application Support on
+// macOS. It must be outside the workspace, so that the agents there do not
+// read the AGENTS.md of the workspace.
+func (c *Config) WorkDir(root, project, goos string) (string, error) {
+	home := os.Getenv("HOME")
+	dir := c.Flow.WorkDir
+	switch {
+	case strings.HasPrefix(dir, "~/"):
+		dir = filepath.Join(home, dir[2:])
+	case dir != "":
+	case goos == "darwin":
+		dir = filepath.Join(home, "Library", "Application Support", "opstruss-flow", project)
+	case os.Getenv("XDG_STATE_HOME") != "":
+		dir = filepath.Join(os.Getenv("XDG_STATE_HOME"), "opstruss-flow", project)
+	default:
+		dir = filepath.Join(home, ".local", "state", "opstruss-flow", project)
+	}
+	if !filepath.IsAbs(dir) {
+		return "", fmt.Errorf("work_dir %q is not an absolute path", dir)
+	}
+	if rel, err := filepath.Rel(root, dir); err == nil && rel != ".." && !strings.HasPrefix(rel, "../") {
+		return "", fmt.Errorf("work_dir %s is inside the workspace %s; the agents there would read its AGENTS.md", dir, root)
+	}
+	return filepath.Clean(dir), nil
 }

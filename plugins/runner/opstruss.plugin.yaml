@@ -1,0 +1,55 @@
+name: runner
+description: Runs one step of an agent in the folder of a role, with the runner of runner.kind
+opstruss: "1.0"
+requires: [opstruss-flow, git]
+tasks:
+  coordinator:
+    description: 'Gives the terminal that is the identity of the workspace in Orca: the one of handle while it lives, or a new one'
+    inputs:
+      handle: {type: string, default: '', description: 'The handle that kv holds, or nothing'}
+      config: {type: object, required: true, description: 'opstruss-flow.yaml, as fromYAML reads it'}
+      root: {type: string, required: true, description: 'The directory of the workspace'}
+    outputs:
+      handle: {type: string}
+    run: [opstruss-flow, plugin, --catalog, 0.0.1-dev, runner, coordinator]
+  run:
+    description: Runs one step with a worker, or goes on with the worker of its request, and waits for its report
+    inputs:
+      coordinator: {type: string, required: true, description: 'The handle of the coordinator'}
+      orca_run: {type: string, default: '', description: 'The Orca Run of the issue; one is made with run_request without it'}
+      run_request: {type: string, required: true, description: 'The id that makes the Orca Run of the issue'}
+      issue: {type: string, required: true, description: 'The key of the issue'}
+      title: {type: string, required: true, description: 'The name of the step in Orca'}
+      folder: {type: string, required: true, description: 'The folder of the role'}
+      prompt: {type: string, required: true, description: 'The file of the prompt'}
+      agent: {type: object, required: true, description: 'kind, model, effort, and env of the agent'}
+      request: {type: string, required: true, description: 'The id of the start, written down before the call'}
+      follow_up: {type: object, description: 'worker, subject, and body of an answer to a worker kept open'}
+      deny_reason: {type: string, default: '', description: 'What a worker is told when a prompt for permission is refused'}
+      config: {type: object, required: true, description: 'opstruss-flow.yaml, as fromYAML reads it'}
+    outputs:
+      status: {type: string}
+      worker: {type: string}
+      summary: {type: string}
+      usage: {type: object}
+      denied: {type: array, items: {type: string}}
+      orca_run: {type: string}
+    run: [opstruss-flow, plugin, --catalog, 0.0.1-dev, runner, run]
+  stop:
+    description: Stops a worker that still runs
+    inputs:
+      worker: {type: string, required: true}
+      config: {type: object, required: true, description: 'opstruss-flow.yaml, as fromYAML reads it'}
+    run: [opstruss-flow, plugin, --catalog, 0.0.1-dev, runner, stop]
+  release:
+    description: Lets a worker that ended go, with its terminal
+    inputs:
+      worker: {type: string, required: true}
+      config: {type: object, required: true, description: 'opstruss-flow.yaml, as fromYAML reads it'}
+    run: [opstruss-flow, plugin, --catalog, 0.0.1-dev, runner, release]
+  forget:
+    description: Lets the folder of a role go once its issue is done
+    inputs:
+      folder: {type: string, required: true}
+      config: {type: object, required: true, description: 'opstruss-flow.yaml, as fromYAML reads it'}
+    run: [opstruss-flow, plugin, --catalog, 0.0.1-dev, runner, forget]
