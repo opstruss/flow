@@ -1,0 +1,164 @@
+# Every key of opstruss-flow.yaml, with two repositories, profiles, and
+# three GitHub identities.
+version: 1
+
+flow:
+  label: flow                   # single-select group: run and stopped
+  # work_dir: ~/opstruss-flow-work
+
+language:                       # a language code, or issue to follow the issue
+  default: en
+  tracker: id
+  documents: id
+  review: en
+  repo: en
+
+tracker:
+  kind: linear
+  team: ENG
+  # project: Billing
+  # identity: flow-app
+  # setup_identity: owner
+
+runner:
+  kind: orca
+
+repos:                          # key = the name of its folder in repos/
+  source:
+    url: https://github.com/acme/app.git
+    base: main
+    setup: [make, deps]
+    setup_files: [go.sum]
+    check: [make, test]
+    merge: squash
+  catalog:
+    url: git@github.com:acme/catalog.git
+    base: main
+    check: [make, test]
+    merge: squash
+    after: [source]
+    git:
+      branch: "{{prefix}}/{{slug}}"
+      subject_pattern: '^[a-z0-9/]+: .+$'
+    check_commit: [./scripts/check-commit.sh]
+
+limits:
+  active_issues: 3
+  review_rounds: 5
+  resumes: 3
+  step_timeout: 2h
+  issue_tokens: 20M
+  stage_tokens: 5M
+  spawn_depth: 1
+  publish_fixes: 2
+
+git:
+  branch: "{{prefix}}/{{slug}}"
+  subject_max: 60
+
+publish:
+  deny:
+    - {pattern: '(?i)\blinear\b', in: [branch, commit, pr, review]}
+  allow:
+    - {text: SHA-256}
+    - {builtin: flow-words, in: [code]}
+
+protect: [".github/workflows/**"]
+
+roles:
+  planner:       {code: read,  gets: [issue, comments, board], can: {link: {}, comment: {}}}
+  plan_reviewer: {code: read,  gets: [issue, spec, plan]}
+  developer:     {code: write, gets: [issue, spec, plan, tasks, findings],
+                  can: {reply: {}, create_issue: {max: 3}}}
+  reviewer:      {code: read,  gets: [issue, spec, plan, diff, checks, threads],
+                  can: {review: {}, create_issue: {max: 3}}}
+  resolver:      {code: write, gets: [conflict, spec, plan]}
+
+stages:
+  - {name: plan, queue: inbox, working: planning, role: planner, pass: plan_review}
+  - {name: plan_review, queue: plan_review, role: plan_reviewer, settings: review,
+     pass: ready_to_dev, fail: inbox}
+  - {name: dev, queue: ready_to_dev, working: in_progress, role: developer,
+     requires: [spec, plan, tasks], otherwise: inbox, pass: ready_review}
+  - {name: rework, queue: changes_requested, working: in_progress, role: developer,
+     settings: dev, pass: ready_review}
+  - {name: review, queue: ready_review, working: in_review, role: reviewer,
+     pass: merge_approval, fail: changes_requested}
+  - {name: merge, kind: merge, queue: ready_merge, working: merging, role: resolver,
+     pass: done, conflict: ready_review}
+
+defaults:
+  type: feature
+  plan:   {agent: claude, model: opus, effort: high}
+  dev:    {agent: claude, model: sonnet, effort: medium, author: coder-bot}
+  review: {agent: codex, reviewer: second}
+  merge:  {agent: claude, merger: first}
+
+profiles:
+  deep:
+    dev:    {model: opus, effort: high}
+    review: {effort: high}
+  claude-review:
+    review: {agent: claude, model: opus}
+
+agents:
+  claude:
+    kind: claude
+    models: [opus, sonnet]
+    efforts: [low, medium, high]
+    model: sonnet
+    effort: medium
+  claude-gateway:
+    kind: claude
+    models: [sonnet]
+    efforts: [medium]
+    model: sonnet
+    effort: medium
+    env:
+      ANTHROPIC_BASE_URL: https://gateway.example.invalid
+      ANTHROPIC_AUTH_TOKEN: {secret: gateway_token}
+  codex:
+    kind: codex
+    models: [gpt-codex]
+    efforts: [medium, high]
+    model: gpt-codex
+    effort: medium
+
+identities:
+  # flow-app: {kind: linear-app, client_id: 0123abcd, secret: linear_app}
+  coder-bot:
+    kind: github-app
+    app_id: 123
+    installation_id: 456
+    secret: coder_key
+    git: {name: "coder[bot]", email: coder@example.invalid}
+  first:
+    kind: github
+    secret: gh_first
+    git: {name: First, email: first@example.invalid}
+  second:
+    kind: github
+    secret: gh_second
+
+types:
+  feature:  {prefix: feat}
+  bug:      {prefix: fix}
+  refactor: {prefix: refactor}
+  docs:     {prefix: docs}
+  chore:    {prefix: chore, workflows: {dev: dev-chore}}
+
+states:                         # the order of the list is the order in the tracker
+  - {key: todo,              name: Todo,              type: unstarted, color: "#e2e2e2"}
+  - {key: inbox,             name: Inbox,             type: unstarted}
+  - {key: planning,          name: Planning,          type: started}
+  - {key: plan_review,       name: Plan Review,       type: started}
+  - {key: ready_to_dev,      name: Ready to Dev,      type: started}
+  - {key: in_progress,       name: In Progress,       type: started}
+  - {key: ready_review,      name: Ready Review,      type: started}
+  - {key: in_review,         name: In Review,         type: started}
+  - {key: changes_requested, name: Changes Requested, type: started}
+  - {key: merge_approval,    name: Merge Approval,    type: started}   # a gate of people
+  - {key: ready_merge,       name: Ready Merge,       type: started}
+  - {key: merging,           name: Merging,           type: started}
+  - {key: done,              name: Done,              type: completed}
+  - {key: canceled,          name: Canceled,          type: canceled}

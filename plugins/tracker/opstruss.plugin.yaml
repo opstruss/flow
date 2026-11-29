@@ -1,0 +1,19 @@
+name: tracker
+description: The team of the tracker, with its states, the label groups flow, type, and profile, and the template of issues
+opstruss: "1.0"
+requires: [opstruss-flow, git]
+inputs:
+  config:
+    type: object
+    required: true
+    description: opstruss-flow.yaml, as fromYAML reads it
+  credentials:
+    type: object
+    sensitive: true
+    default: {}
+    description: The value of each secret that opstruss-flow.yaml names, by its name
+tasks:
+  plan:
+    run: [opstruss-flow, plugin, --catalog, 0.0.1-dev, tracker, plan]
+  up:
+    run: [opstruss-flow, plugin, --catalog, 0.0.1-dev, tracker, up]

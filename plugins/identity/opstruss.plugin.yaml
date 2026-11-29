@@ -1,0 +1,23 @@
+name: identity
+description: One identity, whose token, login, and access to the repositories or the team it checks
+opstruss: "1.0"
+requires: [opstruss-flow, git]
+inputs:
+  name:
+    type: string
+    required: true
+    description: The key of the identity in identities
+  config:
+    type: object
+    required: true
+    description: opstruss-flow.yaml, as fromYAML reads it
+  credentials:
+    type: object
+    sensitive: true
+    default: {}
+    description: The value of each secret that opstruss-flow.yaml names, by its name
+tasks:
+  plan:
+    run: [opstruss-flow, plugin, --catalog, 0.0.1-dev, identity, plan]
+  up:
+    run: [opstruss-flow, plugin, --catalog, 0.0.1-dev, identity, up]

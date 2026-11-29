@@ -1,0 +1,183 @@
+# The flow of OpsTruss Flow from an issue to a merged change: the units that
+# set a workspace up, and the tasks that the workspace calls. It holds no
+# program of its own; each task is a call of a plugin, and each plugin is a
+# manifest over opstruss-flow.
+opstruss: "1.0"
+description: Coding agents take issues from plan to merge, with human approval where you choose
+
+inputs:
+  config:
+    type: object
+    required: true
+    description: opstruss-flow.yaml, as fromYAML reads it
+  root:
+    type: string
+    required: true
+    description: The directory of the workspace, as opstruss.dir gives it
+  hook_url:
+    type: string
+    required: true
+    description: The webhook of run-stage of the workspace, which dispatch calls
+  hook_secret:
+    type: string
+    required: true
+    sensitive: true
+    description: The secret that signs the calls of that webhook
+  credentials:
+    type: object
+    sensitive: true
+    default: {}
+    description: The value of each secret that opstruss-flow.yaml names, by its name
+
+uses:
+  core: ../../plugins/core
+  tracker: ../../plugins/tracker
+  repo: ../../plugins/repo
+  identity: ../../plugins/identity
+  skill: ../../plugins/skill
+
+units:
+  tracker:
+    uses: tracker
+    with:
+      config: ${{ inputs.config }}
+      credentials: ${{ inputs.credentials }}
+  identity:
+    uses: identity
+    for_each: ${{ inputs.config.identities }}
+    with:
+      name: ${{ each.key }}
+      config: ${{ inputs.config }}
+      credentials: ${{ inputs.credentials }}
+  repo:
+    uses: repo
+    for_each: ${{ inputs.config.repos }}
+    with:
+      name: ${{ each.key }}
+      config: ${{ inputs.config }}
+      root: ${{ inputs.root }}
+      credentials: ${{ inputs.credentials }}
+  skill:
+    uses: skill
+    with:
+      config: ${{ inputs.config }}
+      root: ${{ inputs.root }}
+
+# Each task of an issue holds a group of its own, so that the tasks of one
+# issue wait for one another, and different issues run in parallel: the
+# lock of a task of a component is held for each use of it, so without the
+# group every issue would wait in one queue.
+tasks:
+  dispatch:
+    description: Claims the issues that can start a stage, in one query of the tracker
+    concurrency: skip
+    core.dispatch:
+      config: ${{ inputs.config }}
+      root: ${{ inputs.root }}
+      hook_url: ${{ inputs.hook_url }}
+      hook_secret: ${{ inputs.hook_secret }}
+      credentials: ${{ inputs.credentials }}
+  begin:
+    description: Takes the claim of a stage, makes the folders of the issue and its role, and moves the issue to the working state
+    concurrency: {group: "${{ inputs.issue.lowerAscii() }}"}
+    inputs:
+      issue: {type: string, required: true}
+      stage: {type: string, required: true}
+      workflow: {type: string, default: builtin}
+    core.begin:
+      issue: ${{ inputs.issue }}
+      stage: ${{ inputs.stage }}
+      workflow: ${{ inputs.workflow }}
+      config: ${{ inputs.config }}
+      root: ${{ inputs.root }}
+      credentials: ${{ inputs.credentials }}
+  builtin:
+    description: Runs the built-in workflow of a stage
+    concurrency: {group: "${{ inputs.issue.lowerAscii() }}"}
+    inputs:
+      issue: {type: string, required: true}
+      stage: {type: string, required: true}
+    core.builtin:
+      issue: ${{ inputs.issue }}
+      stage: ${{ inputs.stage }}
+      config: ${{ inputs.config }}
+      root: ${{ inputs.root }}
+      credentials: ${{ inputs.credentials }}
+  finish:
+    description: Checks what the stage left, publishes what may be published, runs its actions, and moves the issue
+    concurrency: {group: "${{ inputs.issue.lowerAscii() }}"}
+    inputs:
+      issue: {type: string, required: true}
+      stage: {type: string, required: true}
+      outcome: {type: string, required: true}
+    core.finish:
+      issue: ${{ inputs.issue }}
+      stage: ${{ inputs.stage }}
+      outcome: ${{ inputs.outcome }}
+      config: ${{ inputs.config }}
+      root: ${{ inputs.root }}
+      credentials: ${{ inputs.credentials }}
+  step:
+    description: Runs one step of an agent, for a workflow of the workspace
+    concurrency: {group: "${{ inputs.issue.lowerAscii() }}"}
+    inputs:
+      issue: {type: string, required: true}
+      id: {type: string, required: true}
+      skill: {type: string, default: ''}
+      prompt: {type: string, default: ''}
+      instructions: {type: string, default: ''}
+      role: {type: string, default: ''}
+      files: {type: array, items: {type: string}, default: []}
+    core.step:
+      issue: ${{ inputs.issue }}
+      id: ${{ inputs.id }}
+      skill: ${{ inputs.skill }}
+      prompt: ${{ inputs.prompt }}
+      instructions: ${{ inputs.instructions }}
+      role: ${{ inputs.role }}
+      files: ${{ inputs.files }}
+      config: ${{ inputs.config }}
+      root: ${{ inputs.root }}
+      credentials: ${{ inputs.credentials }}
+  check:
+    description: Runs check of each repository that the branch of the issue changed
+    concurrency: {group: "${{ inputs.issue.lowerAscii() }}"}
+    inputs:
+      issue: {type: string, required: true}
+    core.check:
+      issue: ${{ inputs.issue }}
+      config: ${{ inputs.config }}
+      root: ${{ inputs.root }}
+      credentials: ${{ inputs.credentials }}
+  tasks-left:
+    description: Counts the tasks of tasks.md that are not done, and whether the last step lowered it
+    concurrency: {group: "${{ inputs.issue.lowerAscii() }}"}
+    inputs:
+      issue: {type: string, required: true}
+    outputs:
+      left: {value: "${{ steps.count.outputs.left }}"}
+      progress: {value: "${{ steps.count.outputs.progress }}"}
+    steps:
+      - id: count
+        core.tasks-left:
+          issue: ${{ inputs.issue }}
+          config: ${{ inputs.config }}
+          root: ${{ inputs.root }}
+          credentials: ${{ inputs.credentials }}
+  # The refs of a clone are shared by the worktrees of every issue, so
+  # what changes them runs one at a time for each repository.
+  git:
+    description: Changes the refs of one clone, one change at a time for each repository
+    internal: true
+    concurrency: {group: "${{ inputs.repo }}"}
+    inputs:
+      repo: {type: string, required: true}
+      op: {type: string, required: true}
+      issue: {type: string, default: ''}
+    core.git:
+      repo: ${{ inputs.repo }}
+      op: ${{ inputs.op }}
+      issue: ${{ inputs.issue }}
+      config: ${{ inputs.config }}
+      root: ${{ inputs.root }}
+      credentials: ${{ inputs.credentials }}

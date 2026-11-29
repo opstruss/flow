@@ -1,0 +1,18 @@
+name: skill
+description: The skills and templates of spec-kit in the workspace, through specify init
+opstruss: "1.0"
+requires: [opstruss-flow, git]
+inputs:
+  config:
+    type: object
+    required: true
+    description: opstruss-flow.yaml, as fromYAML reads it
+  root:
+    type: string
+    required: true
+    description: The directory of the workspace
+tasks:
+  plan:
+    run: [opstruss-flow, plugin, --catalog, 0.0.1-dev, skill, plan]
+  up:
+    run: [opstruss-flow, plugin, --catalog, 0.0.1-dev, skill, up]

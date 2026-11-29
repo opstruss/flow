@@ -1,0 +1,5 @@
+# The catalog of OpsTruss Flow: the component delivery, which a workspace
+# uses as flow.delivery, and the plugins that it runs. Each plugin is a thin
+# manifest over the one binary opstruss-flow, which comes from the same tag.
+opstruss: "1.0"
+packages: [plugins/*, components/*]

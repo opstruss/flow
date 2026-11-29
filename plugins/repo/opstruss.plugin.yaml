@@ -1,0 +1,27 @@
+name: repo
+description: A clone of one repository of the product, in work_dir or at its path
+opstruss: "1.0"
+requires: [opstruss-flow, git]
+inputs:
+  name:
+    type: string
+    required: true
+    description: The key of the repository in repos
+  config:
+    type: object
+    required: true
+    description: opstruss-flow.yaml, as fromYAML reads it
+  root:
+    type: string
+    required: true
+    description: The directory of the workspace
+  credentials:
+    type: object
+    sensitive: true
+    default: {}
+    description: The value of each secret that opstruss-flow.yaml names, by its name
+tasks:
+  plan:
+    run: [opstruss-flow, plugin, --catalog, 0.0.1-dev, repo, plan]
+  up:
+    run: [opstruss-flow, plugin, --catalog, 0.0.1-dev, repo, up]

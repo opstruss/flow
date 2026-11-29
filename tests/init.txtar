@@ -1,0 +1,36 @@
+# init makes a workspace that OpsTruss reads: with --dev, uses: points to
+# this clone, and both validate commands pass. What no flag gives stays an
+# example, which validate refuses until it is filled in, and a second init
+# keeps every file.
+
+env HOME=$WORK/home
+
+exec opstruss-flow init ws --team ENG --repo app=https://github.com/acme/app.git --dev $FLOW
+stdout '^wrote  opstruss-flow.yaml$'
+stdout '^wrote  workflows/dev-chore.yaml$'
+cd ws
+exec opstruss-flow validate
+stdout '^opstruss-flow.yaml: valid$'
+exec opstruss validate
+stdout '^valid$'
+
+# Each unit of the component reaches opstruss-flow, which reads the
+# config; the units are not built yet.
+env LINEAR_API_KEY=lin_test GH_AUTHOR_TOKEN=ghp_author GH_REVIEWER_TOKEN=ghp_reviewer FLOW_HOOK_SECRET=hook-secret
+! exec opstruss plan
+stdout '^default/flow/tracker \| tracker.plan is not built in opstruss-flow'
+stdout '^default/flow/repo\[app\] \| repo.plan is not built'
+stdout '^default/flow/identity\[reviewer\] \| identity.plan is not built'
+
+# A second init keeps every file.
+cd $WORK
+exec opstruss-flow init ws --dev $FLOW
+stdout '^kept   opstruss-flow.yaml$'
+! stdout '^wrote'
+
+# Without --team and --repo.
+exec opstruss-flow init bare --dev $FLOW
+stdout 'fill in opstruss-flow.yaml what opstruss-flow validate names'
+! exec opstruss-flow validate -C bare
+stdout '^opstruss-flow.yaml:\d+: tracker.team: <TEAM> is the example that init wrote'
+stdout '^opstruss-flow.yaml:\d+: repos.app.url: https://github.com/<owner>/<repo>.git is the example'

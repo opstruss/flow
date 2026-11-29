@@ -1,0 +1,86 @@
+name: core
+description: The flow of OpsTruss Flow - dispatch, claims, resume, role folders, guards, and the checks of what is published
+opstruss: "1.0"
+requires: [opstruss-flow, git]
+tasks:
+  dispatch:
+    description: 'Reads the issues in one query, and decides what each one needs: a claim, a resume, a cleanup, or nothing'
+    inputs:
+      hook_url: {type: string, required: true, description: 'The webhook of run-stage of the workspace'}
+      hook_secret: {type: string, required: true, sensitive: true, description: 'The secret of that webhook'}
+      config: {type: object, required: true, description: 'opstruss-flow.yaml, as fromYAML reads it'}
+      root: {type: string, required: true, description: 'The directory of the workspace'}
+      credentials: {type: object, sensitive: true, default: {}, description: 'The value of each secret that opstruss-flow.yaml names'}
+    run: [opstruss-flow, plugin, --catalog, 0.0.1-dev, core, dispatch]
+  begin:
+    description: 'Takes the claim of a stage, makes the folder of the issue and of its role, and moves the issue to the working state'
+    inputs:
+      issue: {type: string, required: true, description: 'The key of the issue, as ENG-12'}
+      stage: {type: string, required: true, description: 'The name of the stage in stages'}
+      workflow: {type: string, required: true, description: 'The workflow of the stage, or builtin'}
+      config: {type: object, required: true, description: 'opstruss-flow.yaml, as fromYAML reads it'}
+      root: {type: string, required: true, description: 'The directory of the workspace'}
+      credentials: {type: object, sensitive: true, default: {}, description: 'The value of each secret that opstruss-flow.yaml names'}
+    run: [opstruss-flow, plugin, --catalog, 0.0.1-dev, core, begin]
+  builtin:
+    description: 'Runs the built-in workflow of a stage for the type of the issue'
+    inputs:
+      issue: {type: string, required: true, description: 'The key of the issue, as ENG-12'}
+      stage: {type: string, required: true, description: 'The name of the stage in stages'}
+      config: {type: object, required: true, description: 'opstruss-flow.yaml, as fromYAML reads it'}
+      root: {type: string, required: true, description: 'The directory of the workspace'}
+      credentials: {type: object, sensitive: true, default: {}, description: 'The value of each secret that opstruss-flow.yaml names'}
+    run: [opstruss-flow, plugin, --catalog, 0.0.1-dev, core, builtin]
+  finish:
+    description: 'Checks what the stage left, publishes what it may, runs its actions, and moves the issue by its verdict'
+    inputs:
+      issue: {type: string, required: true, description: 'The key of the issue, as ENG-12'}
+      stage: {type: string, required: true, description: 'The name of the stage in stages'}
+      outcome: {type: string, required: true, description: 'How the block of the stage ended'}
+      config: {type: object, required: true, description: 'opstruss-flow.yaml, as fromYAML reads it'}
+      root: {type: string, required: true, description: 'The directory of the workspace'}
+      credentials: {type: object, sensitive: true, default: {}, description: 'The value of each secret that opstruss-flow.yaml names'}
+    run: [opstruss-flow, plugin, --catalog, 0.0.1-dev, core, finish]
+  step:
+    description: 'Runs one step of an agent in the folder of the role, or skips one that is done'
+    inputs:
+      issue: {type: string, required: true, description: 'The key of the issue, as ENG-12'}
+      id: {type: string, required: true, description: 'The id of the step, unique in an attempt'}
+      skill: {type: string, description: 'A skill of spec-kit that the step runs'}
+      prompt: {type: string, description: 'A prompt of prompts/, or a built-in one'}
+      instructions: {type: string, description: 'More instructions for the agent'}
+      role: {type: string, description: 'The role, in place of the role of the stage'}
+      files: {type: array, items: {type: string}, default: [], description: 'Files that the step must leave in specs/<issue>/'}
+      config: {type: object, required: true, description: 'opstruss-flow.yaml, as fromYAML reads it'}
+      root: {type: string, required: true, description: 'The directory of the workspace'}
+      credentials: {type: object, sensitive: true, default: {}, description: 'The value of each secret that opstruss-flow.yaml names'}
+    run: [opstruss-flow, plugin, --catalog, 0.0.1-dev, core, step]
+  check:
+    description: 'Runs check of each repository that the branch changed'
+    inputs:
+      issue: {type: string, required: true, description: 'The key of the issue, as ENG-12'}
+      config: {type: object, required: true, description: 'opstruss-flow.yaml, as fromYAML reads it'}
+      root: {type: string, required: true, description: 'The directory of the workspace'}
+      credentials: {type: object, sensitive: true, default: {}, description: 'The value of each secret that opstruss-flow.yaml names'}
+    run: [opstruss-flow, plugin, --catalog, 0.0.1-dev, core, check]
+  tasks-left:
+    description: 'Counts the tasks of tasks.md that are not done, and whether the last step lowered that count'
+    inputs:
+      issue: {type: string, required: true, description: 'The key of the issue, as ENG-12'}
+      config: {type: object, required: true, description: 'opstruss-flow.yaml, as fromYAML reads it'}
+      root: {type: string, required: true, description: 'The directory of the workspace'}
+      credentials: {type: object, sensitive: true, default: {}, description: 'The value of each secret that opstruss-flow.yaml names'}
+    outputs:
+      left: {type: integer}
+      progress: {type: boolean}
+    run: [opstruss-flow, plugin, --catalog, 0.0.1-dev, core, tasks-left]
+  git:
+    description: 'Changes the refs of one clone: fetch, worktrees, and branches'
+    inputs:
+      repo: {type: string, required: true, description: 'The key of the repository in repos'}
+      op: {type: string, required: true, description: 'What to change'}
+      issue: {type: string, default: '', description: 'The issue that the change is for'}
+      config: {type: object, required: true, description: 'opstruss-flow.yaml, as fromYAML reads it'}
+      root: {type: string, required: true, description: 'The directory of the workspace'}
+      credentials: {type: object, sensitive: true, default: {}, description: 'The value of each secret that opstruss-flow.yaml names'}
+    run: [opstruss-flow, plugin, --catalog, 0.0.1-dev, core, git]

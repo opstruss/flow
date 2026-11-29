@@ -1,0 +1,121 @@
+# How the issues of this workspace go from the tracker to merged changes.
+# opstruss-flow validate checks this file, and every run reads it as it is,
+# without opstruss up; opstruss up -d applies the states, labels, clones,
+# and identities that it names.
+version: 1
+
+flow:
+  label: flow                   # an issue with flow:run runs; flow:stopped waits for a person
+  # work_dir: ~/opstruss-flow-work  # clones and worktrees, outside the workspace
+
+language:                       # a language code, or issue to follow the issue
+  default: en
+  # tracker: en                 # comments and questions on the issues
+  # documents: en               # spec, plan, and tasks
+  # review: en                  # reviews and their answers on GitHub
+  # repo: en                    # code, comments, docs, commits, and pull requests
+
+tracker:
+  kind: linear
+  team: [[.Team]]
+  # project: Billing            # one workspace for each team or project
+
+runner:
+  kind: orca
+
+repos:                          # each key is the name of its folder in repos/
+[[- range .Repos]]
+  [[.Name]]:
+    url: [[.URL]]
+    # base: main                # the default branch of the repository without it
+    # path: <clone>             # a clone that you already have
+    # setup: [make, deps]       # once for each issue, and again when setup_files change
+    # setup_files: [go.sum]
+    # check: [make, test]       # must pass before a push
+    merge: squash               # squash, merge, or rebase
+[[- end]]
+
+limits:
+  active_issues: 3              # stages that run at once in this workspace
+  review_rounds: 5
+  resumes: 3                    # resumes of a stage after its agent is cut off
+  step_timeout: 2h              # one step of an agent
+  issue_tokens: 20M             # every step of an issue; going on after a stop gives as much again
+  # stage_tokens: 5M
+
+# protect: [".github/workflows/**"]   # files that no branch may change
+
+# The flow: what each role gets and may do, each stage from its queue to
+# where its verdict moves the issue, and the states of the team. Merge
+# Approval and Todo belong to people, since no stage reads them: a review
+# that passes waits in Merge Approval until a person moves the issue to
+# Ready Merge.
+roles:
+  planner:       {code: read,  gets: [issue, comments, board], can: {link: {}, comment: {}}}
+  plan_reviewer: {code: read,  gets: [issue, spec, plan]}
+  developer:     {code: write, gets: [issue, spec, plan, tasks, findings], can: {reply: {}}}
+  reviewer:      {code: read,  gets: [issue, spec, plan, diff, checks, threads], can: {review: {}}}
+  resolver:      {code: write, gets: [conflict, spec, plan]}
+
+stages:                         # when slots are few, the lower ones go first
+  - {name: plan, queue: inbox, working: planning, role: planner, pass: plan_review}
+  - {name: plan_review, queue: plan_review, role: plan_reviewer, settings: review,
+     pass: ready_to_dev, fail: inbox}
+  - {name: dev, queue: ready_to_dev, working: in_progress, role: developer,
+     requires: [spec, plan, tasks], otherwise: inbox, pass: ready_review}
+  - {name: rework, queue: changes_requested, working: in_progress, role: developer,
+     settings: dev, pass: ready_review}
+  - {name: review, queue: ready_review, working: in_review, role: reviewer,
+     pass: merge_approval, fail: changes_requested}   # without a person: pass: ready_merge
+  - {name: merge, kind: merge, queue: ready_merge, working: merging, role: resolver,
+     pass: done, conflict: ready_review}
+
+defaults:
+  type: feature
+  plan:   {agent: claude, model: opus, effort: high}
+  dev:    {agent: claude, model: sonnet, effort: medium, author: author}
+  review: {agent: claude, model: opus, effort: high, reviewer: reviewer}
+  merge:  {agent: claude, merger: author}
+
+profiles:                       # an issue picks one with the label profile:<name>
+  deep:
+    dev: {model: opus, effort: high}
+
+agents:
+  claude:
+    kind: claude
+    models: [opus, sonnet]
+    efforts: [low, medium, high]
+    model: sonnet
+    effort: medium
+
+identities:                     # secret is the name of a secret in opstruss.yaml
+  author:                       # writes code, commits, pushes, and opens pull requests
+    kind: github
+    secret: gh_author
+  reviewer:                     # reviews, since GitHub does not let an author approve
+    kind: github
+    secret: gh_reviewer
+
+types:                          # an issue picks one with the label type:<name>
+  feature:  {prefix: feat}
+  bug:      {prefix: fix}
+  refactor: {prefix: refactor}
+  docs:     {prefix: docs}
+  chore:    {prefix: chore, workflows: {dev: dev-chore}}
+
+states:                         # the order of the list is the order in the tracker
+  - {key: todo,              name: Todo,              type: unstarted}
+  - {key: inbox,             name: Inbox,             type: unstarted}
+  - {key: planning,          name: Planning,          type: started}
+  - {key: plan_review,       name: Plan Review,       type: started}
+  - {key: ready_to_dev,      name: Ready to Dev,      type: started}
+  - {key: in_progress,       name: In Progress,       type: started}
+  - {key: ready_review,      name: Ready Review,      type: started}
+  - {key: in_review,         name: In Review,         type: started}
+  - {key: changes_requested, name: Changes Requested, type: started}
+  - {key: merge_approval,    name: Merge Approval,    type: started}
+  - {key: ready_merge,       name: Ready Merge,       type: started}
+  - {key: merging,           name: Merging,           type: started}
+  - {key: done,              name: Done,              type: completed}
+  - {key: canceled,          name: Canceled,          type: canceled}

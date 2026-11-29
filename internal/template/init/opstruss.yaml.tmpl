@@ -1,0 +1,73 @@
+# The OpsTruss project of this workspace of OpsTruss Flow. opstruss up -d
+# sets the workspace up, then runs it: tick claims the issues that can go
+# on, and run-stage runs one stage of one issue.
+opstruss: "1.0"
+name: [[.Name]]
+include: [workflows/*.yaml]
+daemon:
+  listen: [[.Listen]]           # one port per workspace on the same host
+uses:
+  flow: [[.Uses]]
+secrets:
+  linear: {env: LINEAR_API_KEY}           # the API key of the tracker
+  gh_author: {env: GH_AUTHOR_TOKEN}       # identities.author of opstruss-flow.yaml
+  gh_reviewer: {env: GH_REVIEWER_TOKEN}   # identities.reviewer
+  hook: {env: FLOW_HOOK_SECRET}           # signs the calls of tick to run-stage
+
+units:
+  flow:
+    uses: flow.delivery
+    with:
+      config: ${{ fromYAML(file('opstruss-flow.yaml')) }}
+      root: ${{ opstruss.dir }}
+      hook_url: http://[[.Listen]]/stage
+      hook_secret: ${{ secrets.hook }}
+      credentials:              # each secret that opstruss-flow.yaml names
+        linear: ${{ secrets.linear }}
+        gh_author: ${{ secrets.gh_author }}
+        gh_reviewer: ${{ secrets.gh_reviewer }}
+
+tasks:
+  tick:
+    description: Claims the issues that can start a stage
+    concurrency: skip
+    on:
+      every: 30s
+    steps:
+      - task: dispatch
+        units: [flow]
+  run-stage:
+    description: Runs one stage of one issue; tick calls it
+    internal: true
+    concurrency: parallel       # queue, the default, would make every stage wait
+    inputs:
+      issue: {type: string, required: true, pattern: "^[A-Z][A-Z0-9]*-[0-9]+$"}
+      stage: {type: string, required: true, pattern: "^[a-z][a-z0-9_]*$"}
+      workflow: {type: string, default: builtin}
+    on:
+      webhook:
+        path: /stage
+        signature: bearer
+        secret: ${{ secrets.hook }}
+        with:
+          issue: ${{ event.body.issue }}
+          stage: ${{ event.body.stage }}
+          workflow: ${{ event.body.workflow }}
+    steps:
+      - id: stage
+        block:
+          - task: begin         # the claim, the role folder, and the working state
+            units: [flow]
+            with: {issue: "${{ inputs.issue }}", stage: "${{ inputs.stage }}", workflow: "${{ inputs.workflow }}"}
+          - if: inputs.workflow == 'builtin'
+            task: builtin
+            units: [flow]
+            with: {issue: "${{ inputs.issue }}", stage: "${{ inputs.stage }}"}
+          # One block for each workflow of workflows/.
+          - if: inputs.workflow == 'dev-chore'
+            task: dev-chore
+            with: {issue: "${{ inputs.issue }}"}
+        always:                 # also after begin fails, a timeout, and a cancel
+          - task: finish        # the guards, the actions, and the move of the state
+            units: [flow]
+            with: {issue: "${{ inputs.issue }}", stage: "${{ inputs.stage }}", outcome: "${{ steps.stage.outcome }}"}

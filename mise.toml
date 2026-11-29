@@ -1,0 +1,5 @@
+[tools]
+go = "1.27.2"
+golangci-lint = "2.15.0"
+goreleaser = "2.18.3"
+"go:github.com/rogpeppe/go-internal/cmd/testscript" = "1.16.0"

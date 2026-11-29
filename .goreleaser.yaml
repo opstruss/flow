@@ -1,0 +1,49 @@
+version: 2
+
+project_name: opstruss-flow
+
+before:
+  hooks:
+    # A tag releases the version that the tree says, which the manifests of
+    # the catalog give the binary.
+    - sh -c '[ "{{ .IsSnapshot }}" = true ] || go run ./cmd/opstruss-flow version | grep -qx "opstruss-flow {{ .Version }}"'
+
+builds:
+  - main: ./cmd/opstruss-flow
+    binary: opstruss-flow
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+      - darwin
+    goarch:
+      - amd64
+      - arm64
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
+# The names of the assets stay as they are: the install script downloads
+# them by name.
+archives:
+  - formats:
+      - tar.gz
+    name_template: "{{ .ProjectName }}_{{ .Os }}_{{ .Arch }}"
+    wrap_in_directory: false
+    files:
+      - CHANGELOG.md
+      - LICENSE
+      - README.md
+
+checksum:
+  name_template: checksums.txt
+
+release:
+  github:
+    owner: opstruss
+    name: flow
+  draft: true
+  replace_existing_draft: true
+  prerelease: auto

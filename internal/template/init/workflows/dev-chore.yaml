@@ -1,0 +1,16 @@
+# A workflow of this workspace: the dev stage of a chore, one step of an
+# agent and the checks of the repositories, without spec-kit. The type chore
+# in opstruss-flow.yaml picks it, and run-stage in opstruss.yaml runs it.
+tasks:
+  dev-chore:
+    internal: true
+    concurrency: {group: "${{ inputs.issue.lowerAscii() }}"}   # one issue at a time, issues in parallel
+    inputs:
+      issue: {type: string, required: true}
+    steps:
+      - task: step
+        units: [flow]
+        with: {issue: "${{ inputs.issue }}", id: implement, prompt: chore}
+      - task: check
+        units: [flow]
+        with: {issue: "${{ inputs.issue }}"}
