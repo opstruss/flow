@@ -267,6 +267,15 @@ func (c Clone) publish(ctx context.Context, issue string, p core.Publication, wh
 			return Pushed{Refused: why}, err
 		}
 	}
+	if remote != "" && check != nil {
+		commits, err := c.OfOthers(ctx, issue, p.Last, remote, who.Email)
+		if err != nil {
+			return Pushed{}, err
+		}
+		if why, err := check(w, commits); err != nil || why != "" {
+			return Pushed{Refused: why}, err
+		}
+	}
 	if p.Tree != "" {
 		if local, err = c.commit(ctx, w, p, ref, local, who); err != nil {
 			return Pushed{}, err
@@ -280,7 +289,7 @@ func (c Clone) publish(ctx context.Context, issue string, p core.Publication, wh
 		if in, err := w.IsAncestor(ctx, remote, local); err != nil {
 			return out, err
 		} else if !in {
-			if out, err = c.others(ctx, w, p, local, remote, who, check); err != nil || out.Refused != "" {
+			if out, err = c.others(ctx, w, p, local, remote, who); err != nil || out.Refused != "" {
 				return out, err
 			}
 		}
@@ -339,8 +348,27 @@ func (c Clone) commit(ctx context.Context, w git.Git, p core.Publication, ref, l
 	return commit, c.keepRef(c.Name, ref, commit)
 }
 
+// OfOthers are the commits on the branch of an issue that another than the
+// one with the email address committed: those up to head, after the one that
+// the flow pushed last, or after the base.
+func (c Clone) OfOthers(ctx context.Context, issue, last, head, email string) ([]string, error) {
+	w := c.worktree(issue)
+	from := last
+	if from != "" {
+		if in, err := w.IsAncestor(ctx, from, head); err != nil {
+			return nil, err
+		} else if !in {
+			from = ""
+		}
+	}
+	if from == "" {
+		from = remoteRef(c.Base)
+	}
+	return w.CommitsNotBy(ctx, from, head, email)
+}
+
 // others takes in the commits that others pushed to the branch.
-func (c Clone) others(ctx context.Context, w git.Git, p core.Publication, local, remote string, who git.User, check func(w git.Git, commits []string) (string, error)) (Pushed, error) {
+func (c Clone) others(ctx context.Context, w git.Git, p core.Publication, local, remote string, who git.User) (Pushed, error) {
 	if on, err := w.Branch(ctx); err != nil || on != p.Branch {
 		return Pushed{}, errors.Join(err, fmt.Errorf("the worktree of %s is not on %s", c.Name, p.Branch))
 	}
@@ -351,11 +379,6 @@ func (c Clone) others(ctx context.Context, w git.Git, p core.Publication, local,
 	commits, err := w.Commits(ctx, from, remote)
 	if err != nil {
 		return Pushed{}, err
-	}
-	if check != nil {
-		if why, err := check(w, commits); err != nil || why != "" {
-			return Pushed{Refused: why}, err
-		}
 	}
 	if from == local {
 		err = w.FastForward(ctx, remote)
@@ -385,20 +408,12 @@ func (c Clone) flat(ctx context.Context, w git.Git, p core.Publication, remote s
 	if err != nil {
 		return "", err
 	}
-	commits, err := w.Commits(ctx, from, remote)
-	if err != nil {
+	commits, err := w.CommitsNotBy(ctx, from, remote, who.Email)
+	if err != nil || len(commits) == 0 {
 		return "", err
 	}
-	for _, commit := range commits {
-		email, err := w.Committer(ctx, commit)
-		if err != nil {
-			return "", err
-		}
-		if email != who.Email {
-			return fmt.Sprintf("%s of %s holds the commit %.12s of %s, which a rebase would rewrite", p.Branch, c.Name, commit, email), nil
-		}
-	}
-	return "", nil
+	email, err := w.Committer(ctx, commits[0])
+	return fmt.Sprintf("%s of %s holds the commit %.12s of %s, which a rebase would rewrite", p.Branch, c.Name, commits[0], email), err
 }
 
 // TakeBase takes the newest commit of the base into the branch of an issue,
@@ -465,7 +480,11 @@ func (c Clone) Unpublished(ctx context.Context, issue string, pub core.Published
 		return false, err
 	}
 	head, err := w.Commit(ctx, "HEAD")
-	return head != pub.Head, err
+	if err != nil {
+		return false, err
+	}
+	remote, err := w.Commit(ctx, remoteRef(pub.Branch))
+	return head != pub.Head && head != remote, err
 }
 
 // GiveUp ends a merge that is not done in the worktree of an issue, and

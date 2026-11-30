@@ -394,14 +394,21 @@ func TestChangeToMerge(t *testing.T) {
 		t.Errorf("reviews %+v", p.Reviews)
 	}
 
-	// The head is not one that the flow pushed, so it is reviewed again.
+	// A head that is neither of the flow nor reviewed goes back.
+	more := c.push("feat/empty-config", "app", map[string]string{"more.go": "package main\n"})
 	out := c.merge()
 	if out.Conflict || out.Cut != "" || c.decided() != "pass again: https://github.com/acme/app/pull/1 has commits that were not reviewed." {
 		t.Errorf("merge %+v, %s", out, c.decided())
 	}
-	pub = c.rec.Repos["source"]
-	pub.Head = theirs
-	c.rec = c.rec.With("source", pub)
+	if end = c.finish(); end.End != endMove || end.To != "ready_review" {
+		t.Fatalf("merge ended as %+v", end)
+	}
+	c.begin("review", asReviewer)
+	c.result(map[string]any{"verdict": "pass", "summary": "Fine.", "actions": []any{}})
+	if end = c.finish(); end.End != endMove || c.rec.Repos["source"].Reviewed != more || c.rec.Repos["source"].Head != second {
+		t.Fatalf("review ended as %+v", end)
+	}
+	// One that was reviewed is merged, whoever pushed it.
 	c.merge()
 	if c.decided() != "pass: Merged https://github.com/acme/app/pull/1." || !c.rec.Repos["source"].Merged {
 		t.Errorf("decided %s", c.decided())
@@ -413,6 +420,7 @@ func TestChangeToMerge(t *testing.T) {
 		t.Errorf("merged as %q", got)
 	}
 	// A run that was cut off finds it merged.
+	pub = c.rec.Repos["source"]
 	pub.Merged = false
 	c.rec = c.rec.With("source", pub)
 	c.merge()
@@ -873,13 +881,30 @@ func TestPublishRefused(t *testing.T) {
 		t.Errorf("ended as %+v", end)
 	}
 	// Commits of others that hold what may not be published.
-	c.push("feat/one", "app", map[string]string{"x.go": "// ENG-1\n"})
+	c.push("feat/one", "app", map[string]string{"x.go": "// fine\n"})
 	c.begin("rework", asAuthor)
 	c.result(map[string]any{"verdict": "pass", "summary": "Nothing to do."})
 	theirs := c.push("feat/one", "app", map[string]string{"CLAUDE.md": "x\n"})
 	end := c.finish()
 	if end.End != endStop || !strings.Contains(end.Stopped.Reason, "the commit "+theirs[:12]+" of source, which is not of the flow, holds what may not be published, and is not rewritten: source/CLAUDE.md") {
 		t.Errorf("ended as %+v", end)
+	}
+	// Also one that the worktree holds already, as a stage that begins takes
+	// it in, and one that would be merged.
+	c = published(t)
+	theirs = c.push("feat/one", "app", map[string]string{"x.go": "// ENG-1\n"})
+	want := "the commit " + theirs[:12] + " of source, which is not of the flow, holds what may not be published, and is not rewritten: source/x.go:1"
+	c.begin("rework", asAuthor)
+	c.result(map[string]any{"verdict": "pass", "summary": "Nothing to do."})
+	if end := c.finish(); end.End != endStop || !strings.Contains(end.Stopped.Reason, want) {
+		t.Errorf("ended as %+v", end)
+	}
+	pub := c.rec.Repos["source"]
+	pub.Reviewed = theirs
+	c.rec = c.rec.With("source", pub)
+	c.begin("merge", core.Identities{Author: "coder-bot", Merger: "first"})
+	if log, code := c.taskOf("forge", "merge", c.input(nil), nil); code != 1 || !strings.Contains(log, want) || c.repo("app").Pulls[0].State != "OPEN" {
+		t.Errorf("exit %d: %s", code, log)
 	}
 	// A pull request that a person closed.
 	c = published(t)

@@ -13,6 +13,8 @@ import (
 type Publication struct {
 	Branch string `json:"branch"`
 	Base   string `json:"base"`
+	// Last is the commit that the flow pushed last, or "".
+	Last string `json:"last"`
 	// Parent is the commit that the work is on top of, and Tree are the files
 	// with it, or "" when the stage changed nothing there.
 	Parent string `json:"parent"`

@@ -168,6 +168,10 @@ type pullOf struct {
 	unpublished bool
 }
 
+// known reports whether the head of a pull request is one that the flow
+// pushed, or that was reviewed, as with commits of others.
+func (p pullOf) known() bool { return p.Head == p.pub.Head || p.Head == p.pub.Reviewed }
+
 // pulls reads the pull requests of the issue of a stage, without those that
 // are merged. One that a person closed is an error.
 func (t stageTask) pulls(ctx context.Context, f forge.Forge) ([]pullOf, error) {
@@ -579,7 +583,7 @@ func forgeMerge(c *Call) error {
 			return fmt.Errorf("the pull request %s was closed", p.URL)
 		case p.Draft:
 			return fmt.Errorf("the pull request %s is a draft", p.URL)
-		case p.Head != pub.Head:
+		case !p.known():
 			// What an agent began to resolve is of the branch as it was.
 			if err := k.GiveUp(ctx, t.issue); err != nil {
 				return err
@@ -649,7 +653,7 @@ func (c *Call) mergeable(ctx context.Context, t stageTask, f forge.Forge, name s
 	told := ""
 	err = poll(ctx, time.Duration(t.cfg.Limits.StepTimeout), func() (bool, string, error) {
 		var err error
-		if p, err = t.pull(ctx, f, name, pub); err != nil || p.State != forge.Open || p.Head != pub.Head || p.Mergeable == forge.Dirty {
+		if p, err = t.pull(ctx, f, name, pub); err != nil || p.State != forge.Open || !p.known() || p.Mergeable == forge.Dirty {
 			return err == nil, "", err
 		}
 		waits := ""
@@ -725,7 +729,7 @@ func (c *Call) takeBase(ctx context.Context, t stageTask, p pullOf, out merging,
 		out.Conflict = true
 		return c.WriteOutputs(out)
 	}
-	if dirty && pushed.Head == p.pub.Head {
+	if dirty && pushed.Head == p.Head {
 		return fmt.Errorf("GitHub says that %s conflicts with %s, and git finds no conflict", p.URL, k.Base)
 	}
 	c.logf("%s holds %s now", p.URL, k.Base)
@@ -775,6 +779,9 @@ const mergeTries = 4
 
 // merge merges a pull request, or gives true for one whose head moved.
 func (c *Call) merge(ctx context.Context, t stageTask, f forge.Forge, p pullOf) (moved bool, err error) {
+	if err := c.mergeOthers(ctx, t, p); err != nil {
+		return false, err
+	}
 	in := forge.Merge{Method: t.cfg.Repos[p.name].MergeMethod(), Head: p.Head}
 	if in.Method != "rebase" {
 		if _, err := c.mergeMessage(ctx, t, p); err != nil {
@@ -808,6 +815,25 @@ func (c *Call) merge(ctx context.Context, t stageTask, f forge.Forge, p pullOf) 
 	}
 }
 
+// mergeOthers says what commits of others on the branch of a pull request may
+// not go to its base.
+func (c *Call) mergeOthers(ctx context.Context, t stageTask, p pullOf) error {
+	k := workspace.Clone{Dirs: t.dirs, Config: t.cfg, Name: p.name, Base: p.Base}
+	who, err := c.committer(t.cfg, t.author())
+	if err != nil {
+		return err
+	}
+	commits, err := k.OfOthers(ctx, t.issue, "", p.Head, who.Email)
+	if err != nil {
+		return err
+	}
+	why, err := c.checkOthers(ctx, t, p.name)(git.Git{Dir: t.dirs.RepoDir(t.issue, p.name)}, commits)
+	if err == nil && why != "" {
+		err = errors.New(why)
+	}
+	return err
+}
+
 // pushRest pushes the commits of a branch that a run was cut off before it
 // published.
 func (c *Call) pushRest(ctx context.Context, t stageTask, p pullOf, out *merging) error {
@@ -823,7 +849,7 @@ func (c *Call) pushRest(ctx context.Context, t stageTask, p pullOf, out *merging
 	if err != nil {
 		return err
 	}
-	pushed, err := k.Publish(ctx, t.issue, core.Publication{Branch: p.pub.Branch, Base: k.Base, Flat: t.cfg.Repos[p.name].MergeMethod() == "rebase"}, who, c.checkOthers(ctx, t, p.name))
+	pushed, err := k.Publish(ctx, t.issue, core.Publication{Branch: p.pub.Branch, Base: k.Base, Last: p.pub.Head, Flat: t.cfg.Repos[p.name].MergeMethod() == "rebase"}, who, c.checkOthers(ctx, t, p.name))
 	if err != nil {
 		return err
 	}

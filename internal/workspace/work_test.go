@@ -4,7 +4,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
@@ -73,7 +72,7 @@ func (p *publishing) work() Work {
 // publication is what is published of the work that is there.
 func (p *publishing) publication(message string) core.Publication {
 	k := p.work()
-	out := core.Publication{Branch: "fix/x", Base: "main", Parent: k.Parent, With: k.With, Message: message}
+	out := core.Publication{Branch: "fix/x", Base: "main", Last: p.pub.Head, Parent: k.Parent, With: k.With, Message: message}
 	if k.Changed {
 		out.Tree = k.Tree
 	}
@@ -278,7 +277,8 @@ func TestPublishWithOthers(t *testing.T) {
 		checked = commits
 		return "the commit holds ENG-1", nil
 	})
-	if err != nil || refused.Refused != "the commit holds ENG-1" || !slices.Equal(checked, []string{head}) {
+	// What the stage took in as it began is among them.
+	if err != nil || refused.Refused != "the commit holds ENG-1" || len(checked) != 2 || checked[1] != head {
 		t.Errorf("got %+v, %v, checked %v", refused, err, checked)
 	}
 	// And conflict.

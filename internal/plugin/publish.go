@@ -169,7 +169,7 @@ func (c *Call) change(ctx context.Context, t stageTask, res *core.Result) (propo
 	}
 	for _, name := range names {
 		k, pub := works[name], o.record.Repos[name]
-		p := core.Publication{Branch: pub.Branch, Base: clones[name].Base, Parent: k.Parent, With: k.With}
+		p := core.Publication{Branch: pub.Branch, Base: clones[name].Base, Last: pub.Head, Parent: k.Parent, With: k.With}
 		o.bad(check.Text(publish.Branch, "the branch of "+name, p.Branch, nil))
 		if k.Changed {
 			p.Tree = k.Tree
@@ -392,6 +392,9 @@ func (c *Call) reviews(ctx context.Context, t stageTask, res *core.Result) (prop
 // branch of an issue in a repository.
 func (c *Call) checkOthers(ctx context.Context, t stageTask, name string) func(w git.Git, commits []string) (string, error) {
 	return func(w git.Git, commits []string) (string, error) {
+		if len(commits) == 0 {
+			return "", nil
+		}
 		check, err := c.checker(t)
 		if err != nil {
 			return "", err

@@ -98,6 +98,22 @@ func (g Git) Commits(ctx context.Context, from, to string) ([]string, error) {
 	return strings.Fields(out), err
 }
 
+// CommitsNotBy are the commits of a range that another than the one with the
+// email address committed, the oldest first.
+func (g Git) CommitsNotBy(ctx context.Context, from, to, email string) ([]string, error) {
+	out, err := g.line(ctx, "log", "--reverse", "--format=%H %ce", from+".."+to)
+	if err != nil {
+		return nil, err
+	}
+	var commits []string
+	for _, l := range strings.Split(out, "\n") {
+		if commit, by, ok := strings.Cut(l, " "); ok && by != email {
+			commits = append(commits, commit)
+		}
+	}
+	return commits, nil
+}
+
 // Committer is the email address of who committed a commit.
 func (g Git) Committer(ctx context.Context, commit string) (string, error) {
 	return g.line(ctx, "log", "-1", "--format=%ce", commit)
