@@ -135,7 +135,7 @@ func TestPlan(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got, want := files(t, r.Dir()), []string{".claude/settings.json", ".claude/skills/speckit-plan/SKILL.md", ".specify/feature.json",
-		".specify/templates/spec-template.md", "context/source.md", "specs/ENG-1/board.md", "specs/ENG-1/comments.md", "specs/ENG-1/issue.md"}; !slices.Equal(got, want) {
+		".specify/templates/spec-template.md", "context/source.md", "specs/ENG-1/answers.md", "specs/ENG-1/board.md", "specs/ENG-1/comments.md", "specs/ENG-1/issue.md"}; !slices.Equal(got, want) {
 		t.Errorf("got  %v\nwant %v", got, want)
 	}
 	docs := filepath.Join(r.Dir(), "specs", "ENG-1")
@@ -145,14 +145,17 @@ func TestPlan(t *testing.T) {
 	if got := f.read(filepath.Join(docs, "comments.md")); got != "# Comments on ENG-1\n\n## Ann, 2026-11-30 08:00 UTC\n\nIt is urgent.\n\n## someone, 2026-11-30 10:00 UTC, new since the issue stopped\n\nUse the default.\n" {
 		t.Errorf("comments.md %q", got)
 	}
+	if got := f.read(filepath.Join(docs, "answers.md")); got != "# What people said on ENG-1 since it stopped\n\n## someone, 2026-11-30 10:00 UTC\n\nUse the default.\n" || r.Answers() != "answers.md" {
+		t.Errorf("answers.md %q", got)
+	}
 	if got := f.read(filepath.Join(docs, "board.md")); strings.Contains(got, "self") || !strings.Contains(got, "| ENG-2 | in_progress | run | ENG-3 | A \\| B |\n| ENG-3 | - | off | - | C |\n") {
 		t.Errorf("board.md %q", got)
 	}
 	if got := f.read(filepath.Join(r.Dir(), ".specify", "feature.json")); got != `{"feature_directory":"specs/ENG-1"}`+"\n" {
 		t.Errorf("feature.json %q", got)
 	}
-	if typed, err := r.Typed(); err != nil || !typed {
-		t.Errorf("typed %v, %v", typed, err)
+	if typ, err := r.Type(); err != nil || typ != "bug" {
+		t.Errorf("type %q, %v", typ, err)
 	}
 	if _, err := os.Stat(f.dirs.SpecsDir("ENG-1")); err == nil {
 		t.Error("the stage made the official folder before it ended")
@@ -180,19 +183,42 @@ func TestPlan(t *testing.T) {
 	if got := files(t, f.dirs.SpecsDir("ENG-1")); !slices.Equal(got, []string{"contracts/api.yaml", "plan.md", "spec.md", "tasks.md"}) {
 		t.Errorf("specs %v", got)
 	}
-	// An attempt that goes on keeps its result.
-	if err := r.Prepare(documents()); err != nil {
+	if in, err := r.WorkflowInput(nil); err != nil || in.Planned || in.Base != "bug" || !in.Documents["issue"] || in.Documents["plan"] {
+		t.Errorf("got %+v, %v", in, err)
+	}
+	// An attempt that goes on keeps its result, and what its skills keep,
+	// and is still one of a bug without a plan.
+	f.write(filepath.Join(r.Dir(), ".specify", "bugs", "x.md"), "mine\n")
+	feature := documents()
+	feature.Issue.Type = "feature"
+	if err := r.Prepare(feature); err != nil {
 		t.Fatal(err)
+	}
+	if typ, err := r.Type(); err != nil || typ != "feature" {
+		t.Errorf("type %q, %v", typ, err)
 	}
 	if _, err := r.Result(); err != nil {
 		t.Errorf("the result of an attempt that goes on: %v", err)
+	}
+	if in, err := r.WorkflowInput(nil); err != nil || in.Planned || in.Base != "bug" || f.read(filepath.Join(r.Dir(), ".specify", "bugs", "x.md")) != "mine\n" {
+		t.Errorf("got %+v, %v", in, err)
 	}
 	// A new one starts without it, from the official documents.
 	f.write(filepath.Join(f.dirs.SpecsDir("ENG-1"), "spec.md"), "# Spec of a person\n")
 	f.write(filepath.Join(f.dirs.SpecsDir("ENG-1"), "notes", "plan_reviewer", "review.md"), "no\n")
 	again := f.role("plan", 2)
-	if err := again.Prepare(documents()); err != nil {
+	d := documents()
+	d.Since = time.Time{}
+	if err := again.Prepare(d); err != nil {
 		t.Fatal(err)
+	}
+	if in, err := again.WorkflowInput(nil); err != nil || !in.Planned {
+		t.Errorf("got %+v, %v", in, err)
+	}
+	for _, name := range []string{".specify/bugs", "specs/ENG-1/answers.md", "specs/ENG-1/stolen.md"} {
+		if _, err := os.Stat(filepath.Join(r.Dir(), name)); err == nil {
+			t.Errorf("%s of the attempt before", name)
+		}
 	}
 	if _, err := again.Result(); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("the result of the attempt before: %v", err)
@@ -208,16 +234,30 @@ func TestPlan(t *testing.T) {
 // TestRoles gives each role its own documents, and takes what it wrote.
 func TestRoles(t *testing.T) {
 	f := newFixture(t)
-	for name, text := range map[string]string{"spec.md": "# Spec\n", "plan.md": "# Plan\n", "tasks.md": "- [ ] T001\n", "research.md": "# Research\n"} {
+	for name, text := range map[string]string{"spec.md": "# Spec\n", "plan.md": "# Plan\n", "tasks.md": "- [ ] T001\n", "research.md": "# Research\n",
+		"contracts/api.yaml": "a: 1\n", "checklists/requirements.md": "- [ ] x\n", "notes/planner/x.md": "x\n", "briefs/plan-1-plan.md": "x\n"} {
 		f.write(filepath.Join(f.dirs.SpecsDir("ENG-1"), name), text)
 	}
+	docs := documents()
+	docs.Since = time.Time{}
 	review := f.role("plan_review", 1)
-	// What the role got before and does not get now goes.
+	// What the role got before and does not get now goes. The plan comes
+	// with what belongs to it.
 	f.write(filepath.Join(review.Dir(), "specs", "ENG-1", "tasks.md"), "old\n")
-	if err := review.Prepare(documents()); err != nil {
+	if err := review.Prepare(docs); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := files(t, filepath.Join(review.Dir(), "specs")), []string{"ENG-1/issue.md", "ENG-1/plan.md", "ENG-1/spec.md"}; !slices.Equal(got, want) {
+	if got, want := files(t, filepath.Join(review.Dir(), "specs")), []string{"ENG-1/contracts/api.yaml", "ENG-1/issue.md", "ENG-1/plan.md", "ENG-1/research.md", "ENG-1/spec.md"}; !slices.Equal(got, want) {
+		t.Errorf("the reviewer of the plan gets %v", got)
+	}
+	// Also a part of the plan that is gone.
+	if err := os.Remove(filepath.Join(f.dirs.SpecsDir("ENG-1"), "research.md")); err != nil {
+		t.Fatal(err)
+	}
+	if err := review.Prepare(docs); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := files(t, filepath.Join(review.Dir(), "specs")), []string{"ENG-1/contracts/api.yaml", "ENG-1/issue.md", "ENG-1/plan.md", "ENG-1/spec.md"}; !slices.Equal(got, want) {
 		t.Errorf("the reviewer of the plan gets %v", got)
 	}
 	f.write(filepath.Join(review.Dir(), "specs", "ENG-1", "review.md"), "fine\n")
@@ -230,17 +270,26 @@ func TestRoles(t *testing.T) {
 	}
 
 	dev := f.role("dev", 1)
-	if err := dev.Prepare(documents()); err != nil {
+	if err := dev.Prepare(docs); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := files(t, filepath.Join(dev.Dir(), "specs")), []string{"ENG-1/issue.md", "ENG-1/plan.md", "ENG-1/spec.md", "ENG-1/tasks.md"}; !slices.Equal(got, want) {
+	if got, want := files(t, filepath.Join(dev.Dir(), "specs")), []string{"ENG-1/contracts/api.yaml", "ENG-1/issue.md", "ENG-1/plan.md", "ENG-1/spec.md", "ENG-1/tasks.md"}; !slices.Equal(got, want) {
 		t.Errorf("the developer gets %v", got)
+	}
+	if n, err := dev.TasksLeft(); err != nil || n != 1 {
+		t.Errorf("%d tasks, %v", n, err)
 	}
 	tasks := filepath.Join(dev.Dir(), "specs", "ENG-1", "tasks.md")
 	f.write(tasks, "- [x] T001\n")
 	// An attempt that goes on keeps the marks of its tasks.
-	if err := dev.Prepare(documents()); err != nil || f.read(tasks) != "- [x] T001\n" {
+	if err := dev.Prepare(docs); err != nil || f.read(tasks) != "- [x] T001\n" {
 		t.Errorf("tasks.md %q, %v", f.read(tasks), err)
+	}
+	if n, err := dev.TasksLeft(); err != nil || n != 0 {
+		t.Errorf("%d tasks, %v", n, err)
+	}
+	if n, err := f.role("review", 1).TasksLeft(); err != nil || n != 0 {
+		t.Errorf("%d tasks, %v", n, err)
 	}
 	if _, err := dev.Collect(); err != nil || f.read(filepath.Join(f.dirs.SpecsDir("ENG-1"), "tasks.md")) != "- [x] T001\n" {
 		t.Errorf("tasks.md %q, %v", f.read(filepath.Join(f.dirs.SpecsDir("ENG-1"), "tasks.md")), err)
@@ -325,11 +374,15 @@ func TestSettings(t *testing.T) {
 			}
 		}
 	}
+	f.cfg.Repos["source"].Check = []string{"sh", "-c", "test -e 'x' && make"}
 	repos := "//" + strings.TrimPrefix(filepath.Join(f.dirs.IssueDir("ENG-1"), "repos"), "/") + "/**"
 	issue := "//" + strings.TrimPrefix(f.dirs.IssueDir("ENG-1"), "/")
+	f.write(filepath.Join(f.dirs.Root, ".claude", "skills", "speckit-plan", "SKILL.md"), "plan\n")
+	f.write(filepath.Join(f.dirs.Root, ".specify", "scripts", "bash", "setup-plan.sh"), "#!/bin/sh\n")
 	allow, deny, dirs := read("plan")
-	has(allow, "Bash(orca orchestration:*)", "Write(specs/**)", "Edit(specs/**)", "Bash(make deps)", "Bash(make test)", "Bash(git diff:*)",
-		"Bash(git -C "+f.dirs.RepoDir("ENG-1", "source")+" log:*)")
+	has(allow, "Bash(orca orchestration:*)", "Write(specs/**)", "Edit(specs/**)", "Bash(make deps)", `Bash(sh -c 'test -e '\''x'\'' && make')`, "Bash(git diff:*)",
+		"Bash(git -C "+f.dirs.RepoDir("ENG-1", "source")+" log:*)", "Skill(speckit-plan)", "Write(.specify/feature.json)",
+		"Bash(.specify/scripts/bash/setup-plan.sh:*)", "Bash(bash "+f.role("plan", 1).Dir()+"/.specify/scripts/bash/setup-plan.sh:*)")
 	has(deny, "Read(/"+f.dirs.Root+"/**)", "Edit(/"+f.dirs.Root+"/**)", "Read("+issue+"/.flow/**)", "Read("+issue+"/roles/developer/**)",
 		"Edit("+issue+"/roles/reviewer/**)", "Read(/"+f.dirs.IssueDir("ENG-2")+"/**)", "Edit("+repos+")", "Write("+repos+")", "Bash(git push:*)", "Bash(gh:*)")
 	if slices.Contains(allow, "Edit("+repos+")") || slices.Contains(deny, "Read("+issue+"/roles/planner/**)") || !slices.Equal(dirs, []string{f.dirs.RepoDir("ENG-1", "source")}) {
@@ -374,9 +427,33 @@ func TestGuard(t *testing.T) {
 	f.write(filepath.Join(repo, "main.go"), "package other\n")
 	f.write(filepath.Join(repo, "sub", "new.txt"), "new\n")
 	check(plan, "the role planner changed what it may not", "in source: ?? sub/new.txt, M main.go")
+	// An attempt that goes on does not make it right.
+	if err := plan.Prepare(documents()); err != nil {
+		t.Fatal(err)
+	}
+	check(plan, "in source: ?? sub/new.txt, M main.go")
 	f.git(repo, "add", ".")
 	f.git(repo, "commit", "--quiet", "-m", "sneaky")
 	check(plan, "the commit of source")
+	if err := plan.Prepare(documents()); err != nil {
+		t.Fatal(err)
+	}
+	check(plan, "the commit of source")
+	// What a person takes back is no change, nor is a move of the flow to
+	// the base, which is on a branch.
+	f.git(repo, "checkout", "--quiet", "--detach", "refs/remotes/origin/main")
+	f.write(filepath.Join(repo, "old.txt"), "old\n")
+	check(plan)
+	f.git(repo, "branch", "newer")
+	f.git(repo, "checkout", "--quiet", "newer")
+	f.git(repo, "commit", "--quiet", "--allow-empty", "-m", "more")
+	f.git(repo, "update-ref", "refs/remotes/origin/main", "refs/heads/newer")
+	f.git(repo, "checkout", "--quiet", "--detach", "refs/remotes/origin/main")
+	f.git(repo, "branch", "-D", "newer")
+	if err := plan.Prepare(documents()); err != nil {
+		t.Fatal(err)
+	}
+	check(plan)
 	// A role that writes code may, but not its settings or other refs.
 	dev := f.role("dev", 1)
 	if err := dev.Prepare(documents()); err != nil {

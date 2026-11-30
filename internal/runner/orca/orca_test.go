@@ -3,7 +3,7 @@ package orca
 import (
 	"bytes"
 	"context"
-	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,7 +13,23 @@ import (
 	"time"
 
 	"github.com/opstruss/flow/internal/runner"
+	"github.com/opstruss/flow/internal/runner/orca/orcatest"
 )
+
+type (
+	event             = orcatest.Event
+	fakeApproval      = orcatest.Approval
+	transcriptMessage = orcatest.Message
+)
+
+// TestMain makes the test binary the fake orca when FAKE_ORCA_DIR is set:
+// the runner under test runs it as its orca.
+func TestMain(m *testing.M) {
+	if dir := os.Getenv("FAKE_ORCA_DIR"); dir != "" {
+		os.Exit(orcatest.Orca{Dir: dir}.Run(os.Args[1:], os.Stdout))
+	}
+	os.Exit(m.Run())
+}
 
 // fixture is a work_dir with a role folder and a prompt, and a runner
 // that runs the fake orca.
@@ -41,9 +57,9 @@ func newFixture(t *testing.T, scripts ...[]event) *fixture {
 	f.script(scripts...)
 	// The fake answers in this process: a process of a test binary built
 	// with -race takes a second to start.
-	f.r = &Runner{Poll: 50 * time.Millisecond, Log: &f.log, exec: func(_ context.Context, args []string) ([]byte, []byte, error) {
+	f.r = &Runner{Poll: 50 * time.Millisecond, Log: &f.log, Exec: func(_ context.Context, args []string) ([]byte, []byte, error) {
 		var out bytes.Buffer
-		if code := fakeOrca(f.dir, args, &out); code != 0 {
+		if code := (orcatest.Orca{Dir: f.dir}).Run(args, &out); code != 0 {
 			return out.Bytes(), nil, fmt.Errorf("exit status %d", code)
 		}
 		return out.Bytes(), nil, nil
@@ -59,16 +75,13 @@ func newFixture(t *testing.T, scripts ...[]event) *fixture {
 }
 
 func (f *fixture) script(scripts ...[]event) {
-	b, err := json.Marshal(scripts)
-	if err != nil {
-		f.t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(f.dir, "script.json"), b, 0o644); err != nil {
+	f.t.Helper()
+	if err := orcatest.Script(f.dir, scripts...); err != nil {
 		f.t.Fatal(err)
 	}
 }
 
-func (f *fixture) state() *fakeState { return loadFake(f.dir) }
+func (f *fixture) state() *orcatest.State { return orcatest.Read(f.dir) }
 
 func (f *fixture) step(request string) runner.Step {
 	return runner.Step{Title: "ENG-1 dev: implement", Folder: f.folder, Prompt: f.prompt, Request: request,
@@ -76,11 +89,31 @@ func (f *fixture) step(request string) runner.Step {
 		Timeout: time.Minute}
 }
 
-func (f *fixture) run(s runner.Step) runner.Result {
+// ended is how a step ended, with its worker and what it used.
+type ended struct {
+	runner.Result
+	Worker string
+	Usage  runner.Usage
+}
+
+// do runs a step from its start to its end.
+func (f *fixture) do(ctx context.Context, s runner.Step) (res ended, err error) {
+	since := time.Now()
+	if res.Worker, err = f.r.Start(ctx, s); err != nil {
+		return res, err
+	}
+	if res.Result, err = f.r.Wait(ctx, s, res.Worker); err != nil {
+		return res, err
+	}
+	res.Usage, err = f.r.End(ctx, s, since)
+	return res, err
+}
+
+func (f *fixture) run(s runner.Step) ended {
 	f.t.Helper()
-	res, err := f.r.Run(context.Background(), s)
+	res, err := f.do(context.Background(), s)
 	if err != nil {
-		f.t.Fatalf("Run: %v\nlog:\n%s", err, f.log.String())
+		f.t.Fatalf("%v\nlog:\n%s", err, f.log.String())
 	}
 	return res
 }
@@ -189,7 +222,7 @@ func TestTimeout(t *testing.T) {
 // the orca that waits.
 func TestCancel(t *testing.T) {
 	f := newFixture(t, []event{})
-	f.r.exec, f.r.Bin, f.r.Env = nil, os.Args[0], append(os.Environ(), "FAKE_ORCA_DIR="+f.dir)
+	f.r.Exec, f.r.Bin, f.r.Env = nil, os.Args[0], append(os.Environ(), "FAKE_ORCA_DIR="+f.dir)
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() {
 		// Cancel once the worker runs.
@@ -200,7 +233,7 @@ func TestCancel(t *testing.T) {
 		}
 		cancel()
 	}()
-	_, err := f.r.Run(ctx, f.step("req-1"))
+	_, err := f.do(ctx, f.step("req-1"))
 	if err != context.Canceled {
 		t.Fatalf("got %v", err)
 	}
@@ -217,7 +250,7 @@ func TestAgain(t *testing.T) {
 	f := newFixture(t, []event{{Silent: "succeeded", Body: "Finished while no one waited."}})
 	first := f.run(f.step("req-1"))
 	again := f.run(f.step("req-1"))
-	for _, res := range []runner.Result{first, again} {
+	for _, res := range []ended{first, again} {
 		if res.Status != runner.Done || res.Summary != "Finished while no one waited." {
 			t.Errorf("got %+v", res)
 		}
@@ -236,9 +269,9 @@ func TestEarlierWorker(t *testing.T) {
 	first := f.run(s)
 	// The first worker is stopped once its step runs out of time; make it
 	// live again, as one whose waiter died would be.
-	st := f.state()
-	st.Workers[first.Worker].State, st.Workers[first.Worker].Liveness = "ready", "live"
-	st.save(f.dir)
+	orcatest.Edit(f.dir, func(st *orcatest.State) {
+		st.Workers[first.Worker].State, st.Workers[first.Worker].Liveness = "ready", "live"
+	})
 	res := f.run(f.step("req-2"))
 	if res.Status != runner.Done {
 		t.Errorf("got %+v", res)
@@ -262,6 +295,88 @@ func TestFollowUp(t *testing.T) {
 	}
 }
 
+// TestFollowUpOfNone starts another worker when the one that was kept open
+// is gone, and the same one when the step is started again.
+func TestFollowUpOfNone(t *testing.T) {
+	f := newFixture(t, []event{{Done: "succeeded", Body: "Need a decision."}}, []event{{Done: "succeeded", Body: "Began anew."}})
+	first := f.run(f.step("req-1"))
+	orcatest.Edit(f.dir, func(st *orcatest.State) { st.Workers[first.Worker].Gone = true })
+	s := f.step("req-2")
+	s.FollowUp = &runner.FollowUp{Worker: first.Worker, Subject: "Answer", Body: "Use blue."}
+	res, again := f.run(s), f.run(s)
+	if res.Status != runner.Done || res.Summary != "Began anew." || res.Worker == first.Worker || again.Worker != res.Worker {
+		t.Errorf("got %+v, %+v", res, again)
+	}
+	st := f.state()
+	if w := st.Workers[res.Worker]; w.Start["spec-file"] != f.prompt || st.Starts != 2 || !st.Workers[first.Worker].Released {
+		t.Errorf("%d workers, the last with %+v", st.Starts, w.Start)
+	}
+	// One that Orca does not answer for is not taken for gone.
+	orcatest.Edit(f.dir, func(st *orcatest.State) { st.Down = true })
+	if _, err := f.r.Start(context.Background(), s); !errors.Is(err, runner.ErrUnreachable) {
+		t.Errorf("got %v", err)
+	}
+}
+
+// TestUnreachable tells an Orca that does not run from a command that it
+// refuses.
+func TestUnreachable(t *testing.T) {
+	f := newFixture(t)
+	if err := f.r.Stop(context.Background(), "ctx_none"); err == nil || errors.Is(err, runner.ErrUnreachable) || !IsCode(err, "dispatch_not_found") {
+		t.Errorf("got %v", err)
+	}
+	orcatest.Edit(f.dir, func(st *orcatest.State) { st.Down = true })
+	if _, err := f.r.Wait(context.Background(), f.step("req-1"), "ctx_1"); !errors.Is(err, runner.ErrUnreachable) {
+		t.Errorf("got %v", err)
+	}
+}
+
+// TestEnvThroughLinks writes the env of the agent in the folder only, also
+// where the agent put links.
+func TestEnvThroughLinks(t *testing.T) {
+	f := newFixture(t, []event{{Done: "succeeded"}})
+	outside := t.TempDir()
+	s := f.step("req-1")
+	s.Agent.Env = map[string]string{"TOKEN": "secret"}
+	claude := filepath.Join(f.folder, ".claude")
+	if err := os.Symlink(outside, claude); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.r.Start(context.Background(), s); err == nil {
+		t.Error("the env went where the link leads")
+	}
+	if entries, _ := os.ReadDir(outside); len(entries) != 0 {
+		t.Errorf("wrote %v", entries)
+	}
+	if err := os.WriteFile(filepath.Join(outside, "settings.local.json"), []byte("mine"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.r.End(context.Background(), s, time.Now()); err == nil {
+		t.Error("the file of a person was removed")
+	}
+	if _, err := os.Stat(filepath.Join(outside, "settings.local.json")); err != nil {
+		t.Error(err)
+	}
+	// A link in place of the file goes, and what it leads to stays.
+	if err := os.Remove(claude); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(claude, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	note := filepath.Join(f.folder, "note")
+	if err := os.WriteFile(note, []byte("mine"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../note", filepath.Join(claude, "settings.local.json")); err != nil {
+		t.Fatal(err)
+	}
+	f.run(s)
+	if b, _ := os.ReadFile(note); string(b) != "mine" {
+		t.Errorf("note %s", b)
+	}
+}
+
 func TestCoordinator(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
@@ -269,9 +384,7 @@ func TestCoordinator(t *testing.T) {
 	if got, err := f.r.EnsureCoordinator(ctx, filepath.Dir(f.folder)); err != nil || got != h {
 		t.Errorf("a live coordinator is kept: %s %v", got, err)
 	}
-	st := f.state()
-	st.Terminals[h] = false
-	st.save(f.dir)
+	orcatest.Edit(f.dir, func(st *orcatest.State) { st.Terminals[h] = false })
 	got, err := f.r.EnsureCoordinator(ctx, filepath.Dir(f.folder))
 	if err != nil || got == h {
 		t.Fatalf("a closed coordinator is replaced: %s %v", got, err)
@@ -292,10 +405,7 @@ func TestCoordinator(t *testing.T) {
 func TestRelease(t *testing.T) {
 	ctx := context.Background()
 	f := newFixture(t, []event{{Done: "succeeded"}}, nil)
-	res, err := f.r.Run(ctx, f.step("req-1"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	res := f.run(f.step("req-1"))
 	for range 2 {
 		if err := f.r.Release(ctx, res.Worker); err != nil {
 			t.Fatal(err)
@@ -304,7 +414,7 @@ func TestRelease(t *testing.T) {
 	if w := f.state().Workers[res.Worker]; !w.Released || w.State != "succeeded" {
 		t.Errorf("got %+v", w)
 	}
-	running, err := f.r.begin(ctx, f.step("req-2"))
+	running, err := f.r.Start(ctx, f.step("req-2"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -340,7 +450,7 @@ func TestEnvOfCodex(t *testing.T) {
 	f := newFixture(t, []event{{Done: "succeeded"}})
 	s := f.step("req-1")
 	s.Agent = runner.Agent{Kind: "codex", Model: "gpt-codex", Effort: "medium", Env: map[string]string{"A": "b"}}
-	if _, err := f.r.Run(context.Background(), s); err == nil || !strings.Contains(err.Error(), "only claude") {
+	if _, err := f.r.Start(context.Background(), s); err == nil || !strings.Contains(err.Error(), "only claude") {
 		t.Errorf("got %v", err)
 	}
 }

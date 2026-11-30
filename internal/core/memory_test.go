@@ -29,7 +29,8 @@ func TestReadMemory(t *testing.T) {
 		"issue-eng-1":   raw(t, Record{V: 1, Issue: "ENG-1", Stage: "dev", Attempts: map[string]int{"dev": 1}}),
 		"stopped-eng-2": raw(t, Stopped{V: 1, Issue: "ENG-2", Reason: "no"}),
 		// A name of an agent may hold a -, and need not be like a key.
-		"paused-claude-gateway": jsontext.Value(`{"until":"2026-11-29T13:00:00Z"}`),
+		"paused-claude-gateway": jsontext.Value(`{"v":1}`),
+		"paused-codex":          jsontext.Value(`{"v":1,"issue":"ENG-1","reason":"Orca is not running"}`),
 		"claim-eng-3":           jsontext.Value(`{"v":2,"issue":"ENG-3"}`),
 		"issue-eng-4":           jsontext.Value(`{"v":1,"issue":"ENG-5"}`),
 		"stopped-eng-6":         jsontext.Value(`"yes"`),
@@ -51,7 +52,7 @@ func TestReadMemory(t *testing.T) {
 	if got := m.Stopped["ENG-2"]; got.Reason != "no" {
 		t.Errorf("stopped %+v", got)
 	}
-	if !m.Paused["claude-gateway"] || len(m.Paused) != 1 {
+	if m.Paused["claude-gateway"] != "its provider asked to wait" || m.Paused["codex"] != "Orca is not running" || len(m.Paused) != 2 {
 		t.Errorf("paused %v", m.Paused)
 	}
 	if got := slices.Sorted(maps.Keys(m.Unreadable)); !slices.Equal(got, []string{"ENG-3", "ENG-4", "ENG-6", "ENG-7"}) {

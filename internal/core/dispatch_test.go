@@ -239,6 +239,22 @@ func TestTable(t *testing.T) {
 		{"8 without history, the stage that owns the state", func(t *testing.T) Input {
 			return input(t, issue("ENG-1", "in_progress"))
 		}, []string{"continue:ENG-1:dev"}},
+		{"8 a stage that stopped in its queue, which it has no state besides", func(t *testing.T) Input {
+			in := input(t, issue("ENG-1", "plan_review"))
+			in.Records["ENG-1"] = Record{V: 1, Stage: "plan_review", Attempts: map[string]int{"plan_review": 2}}
+			m := told("ENG-1")
+			m.Stage = "plan_review"
+			in.Stopped["ENG-1"] = m
+			return in
+		}, []string{"reinstall:ENG-1", "continue:ENG-1:plan_review"}},
+		{"10 not when its result was judged", func(t *testing.T) Input {
+			in := input(t, issue("ENG-1", "plan_review"))
+			in.Records["ENG-1"] = Record{V: 1, Stage: "plan_review", Attempts: map[string]int{"plan_review": 2}, Judged: "judged plan_review 2"}
+			m := told("ENG-1")
+			m.Stage = "plan_review"
+			in.Stopped["ENG-1"] = m
+			return in
+		}, []string{"reinstall:ENG-1", "claim:ENG-1:plan_review"}},
 		{"9 blocked", func(t *testing.T) Input {
 			is := issue("ENG-1", "inbox")
 			is.BlockedBy = []string{"ENG-7"}
@@ -323,6 +339,14 @@ func TestResumes(t *testing.T) {
 	if a := find(t, Plan(in), "ENG-3", Continue); a.Attempt != 2 || a.Resumes != 0 {
 		t.Errorf("got %+v", a)
 	}
+	// One whose result was judged does not go on: a person who moves the
+	// issue back to where the stage works wants it done again.
+	rec := in.Records["ENG-3"]
+	rec.Judged = "judged dev 2"
+	in.Records["ENG-3"] = rec
+	if a := find(t, Plan(in), "ENG-3", Continue); a.Attempt != 3 || a.Resumes != 0 {
+		t.Errorf("got %+v", a)
+	}
 	// Another stage that works in the state is a new attempt, and no
 	// resume.
 	in = input(t, issue("ENG-4", "in_progress"))
@@ -341,13 +365,59 @@ func TestResumes(t *testing.T) {
 	c = claim("dev", "in_progress", "r1")
 	c.Settings = config.Resolved{Agent: "claude"}
 	in.Claims["ENG-1"] = c
-	in.Paused["claude"] = true
-	if a := find(t, Plan(in), "ENG-1", Hold); !strings.Contains(a.Reason, "claude") {
+	in.Paused["claude"] = "Orca is not running"
+	if a := find(t, Plan(in), "ENG-1", Hold); a.Reason != "the agent claude waits: Orca is not running" {
 		t.Errorf("got %+v", a)
 	}
 	in.Paused, in.Stale = nil, []string{"repos.source"}
 	if a := find(t, Plan(in), "ENG-1", Hold); !strings.Contains(a.Reason, "repos.source") {
 		t.Errorf("got %+v", a)
+	}
+}
+
+// TestCut resumes a stage that says why its run ended: one that waited for
+// its provider does not count, and the last reason is told at the limit.
+func TestCut(t *testing.T) {
+	in := input(t, issue("ENG-1", "in_progress"))
+	c := claim("dev", "in_progress", "r1")
+	c.Resumes, c.Cut, c.Free = 3, "Orca is not running", true
+	in.Claims["ENG-1"] = c
+	in.Runs["r1"] = RunDead
+	if a := find(t, Plan(in), "ENG-1", Resume); a.Resumes != 3 || a.Worker != "ctx_1" || a.Reason != "Orca is not running" {
+		t.Errorf("got %+v", a)
+	}
+	c.Cut, c.Free = "the worker exited without a report", false
+	in.Claims["ENG-1"] = c
+	if a := find(t, Plan(in), "ENG-1", Stop); !strings.HasSuffix(a.Reason, "after 3 resumes, which is limits.resumes: the worker exited without a report") {
+		t.Errorf("got %+v", a)
+	}
+}
+
+// TestWaitingWorker goes on with the worker that waits for an answer when
+// its stage goes on, and lets it go when another thing comes.
+func TestWaitingWorker(t *testing.T) {
+	m := told("ENG-1")
+	m.Stage, m.Worker = "dev", "ctx_9"
+	in := input(t, issue("ENG-1", "in_progress"))
+	in.Stopped["ENG-1"] = m
+	in.Records["ENG-1"] = Record{V: 1, Stage: "dev", Attempts: map[string]int{"dev": 1}}
+	acts := Plan(in)
+	if re, a := find(t, acts, "ENG-1", Reinstall), find(t, acts, "ENG-1", Continue); re.Worker != "" || a.Worker != "ctx_9" || a.Attempt != 1 {
+		t.Errorf("got %+v, %+v", re, a)
+	}
+	w := WritesOf(in, nil, acts)
+	if w.Start["eng-1"].Claim.Worker != "ctx_9" || w.Reinstall["eng-1"].Worker != "" {
+		t.Errorf("got %+v", w)
+	}
+	for _, state := range []string{"todo", "ready_to_dev"} {
+		in.Issues[0].State = state
+		acts := Plan(in)
+		if re := find(t, acts, "ENG-1", Reinstall); re.Worker != "ctx_9" {
+			t.Errorf("%s: got %+v", state, re)
+		}
+		if w := WritesOf(in, nil, acts); w.Reinstall["eng-1"].Worker != "ctx_9" || w.Start["eng-1"].Claim.Worker != "" {
+			t.Errorf("%s: got %+v", state, w)
+		}
 	}
 }
 
@@ -474,8 +544,8 @@ func TestStops(t *testing.T) {
 
 func TestHold(t *testing.T) {
 	in := input(t, issue("ENG-1", "inbox"))
-	in.Paused["claude"] = true
-	if a := find(t, Plan(in), "ENG-1", Hold); !strings.Contains(a.Reason, "claude") {
+	in.Paused["claude"] = "Orca is not running"
+	if a := find(t, Plan(in), "ENG-1", Hold); a.Reason != "the agent claude waits: Orca is not running" {
 		t.Errorf("got %+v", a)
 	}
 	in = input(t, issue("ENG-1", "inbox"))

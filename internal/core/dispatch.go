@@ -137,8 +137,9 @@ type Action struct {
 	State string `json:"state,omitempty"`
 	// To is the state that Otherwise moves the issue to.
 	To string `json:"to,omitempty"`
-	// Run is the run that Cancel cancels, and Worker the worker that Drop,
-	// Release, and Stop let go.
+	// Run is the run that Cancel cancels. Worker is the worker that Drop,
+	// Release, Stop, and Reinstall let go, and that Resume and Continue go
+	// on with.
 	Run      string   `json:"run,omitempty"`
 	Worker   string   `json:"worker,omitempty"`
 	Blockers []string `json:"blockers,omitempty"`
@@ -203,6 +204,9 @@ func Plan(in Input) []Action {
 		if cl, claimed := in.Claims[key]; claimed {
 			run := in.runOf(cl)
 			alive := run == RunAlive
+			if run == RunDead && cl.Free {
+				run = RunCut
+			}
 			expected := here && (is.State == cl.State || cl.Target != "" && is.State == cl.Target)
 			worker := cl.Worker
 			mark, stopped := in.Stopped[key]
@@ -229,21 +233,21 @@ func Plan(in Input) []Action {
 			case len(in.Stale) > 0:
 				acts = append(acts, Action{Kind: Hold, Issue: key, Stage: cl.Stage, Reason: StaleReason(in.Stale)})
 				held++
-			case in.Paused[cl.Settings.Agent]:
-				acts = append(acts, Action{Kind: Hold, Issue: key, Stage: cl.Stage, Reason: pausedReason(cl.Settings.Agent)})
+			case in.Paused[cl.Settings.Agent] != "":
+				acts = append(acts, Action{Kind: Hold, Issue: key, Stage: cl.Stage, Reason: in.pausedReason(cl.Settings.Agent)})
 				held++
 			case run == RunCancelled: // 5, by a person
 				acts = append(acts, Action{Kind: Stop, Issue: key, Stage: cl.Stage, Worker: worker,
 					Reason: "the run " + cl.Run + " of the stage " + cl.Stage + " was cancelled"})
 			case run == RunDead && cl.Resumes >= c.Limits.Resumes: // 5, at the limit
-				acts = append(acts, Action{Kind: Stop, Issue: key, Stage: cl.Stage, Worker: worker, Reason: c.cutOff(cl.Stage, cl.Resumes)})
+				acts = append(acts, Action{Kind: Stop, Issue: key, Stage: cl.Stage, Worker: worker, Reason: c.cutOff(cl.Stage, cl.Resumes, cl.Cut)})
 			default: // 5
 				resumes := cl.Resumes
 				if run == RunDead {
 					resumes++
 				}
 				acts = append(acts, Action{Kind: Resume, Issue: key, Stage: cl.Stage, Workflow: cl.Workflow,
-					Attempt: cl.Attempt, Settings: cl.Settings, State: cl.State, Resumes: resumes})
+					Attempt: cl.Attempt, Settings: cl.Settings, State: cl.State, Resumes: resumes, Worker: cl.Worker, Reason: cl.Cut})
 				held++
 			}
 			continue
@@ -261,16 +265,17 @@ func Plan(in Input) []Action {
 		if !here || is.Flow != FlowRun { // 11
 			continue
 		}
+		goesOn := c.goesOn(is, in)
 		if stopped { // 7, then the rows below
-			acts = append(acts, Action{Kind: Reinstall, Issue: key})
-		}
-		if owner := c.workingStage(is.State); owner != nil { // 8
-			st := owner
-			rec := in.Records[key]
-			if last := c.stage(rec.Stage); last != nil && last.Working == is.State {
-				st = last
+			re := Action{Kind: Reinstall, Issue: key}
+			if goesOn == nil {
+				// No step waits for the answer any more.
+				re.Worker = mark.Worker
 			}
-			continues = append(continues, Action{Kind: Continue, Issue: key, Stage: st.Name, State: is.State})
+			acts = append(acts, re)
+		}
+		if goesOn != nil { // 8
+			continues = append(continues, Action{Kind: Continue, Issue: key, Stage: goesOn.Name, State: is.State, Worker: mark.Worker})
 			continue
 		}
 		st := c.queueStage(is.State)
@@ -355,6 +360,26 @@ func (in Input) runOf(cl Claim) RunState {
 	return RunCut
 }
 
+// goesOn is the stage that an issue without a claim goes on with: the one
+// that works in its state, the last stage of the issue first; or one that
+// stopped, and has no state to work in but its queue. It is nil for an
+// issue that no stage had begun.
+func (c *configView) goesOn(is Issue, in Input) *config.Stage {
+	rec := in.Records[is.Key]
+	last := c.stage(rec.Stage)
+	if owner := c.workingStage(is.State); owner != nil {
+		if last != nil && last.Working == is.State {
+			return last
+		}
+		return owner
+	}
+	mark, stopped := in.Stopped[is.Key]
+	if stopped && last != nil && last.Working == "" && last.Queue == is.State && mark.Stage == last.Name && rec.began(last.Name) {
+		return last
+	}
+	return nil
+}
+
 // prepare checks a claim of a stage, and resolves its settings: an issue
 // that lacks a document that the stage requires goes to otherwise, and
 // one whose type or profile the file does not have stops.
@@ -387,8 +412,8 @@ func (c *configView) prepare(a Action, is Issue, in Input) Action {
 	if err != nil {
 		return Action{Kind: Stop, Issue: a.Issue, Stage: a.Stage, Reason: err.Error()}
 	}
-	if in.Paused[r.Agent] {
-		return Action{Kind: Hold, Issue: a.Issue, Stage: a.Stage, Reason: pausedReason(r.Agent)}
+	if in.Paused[r.Agent] != "" {
+		return Action{Kind: Hold, Issue: a.Issue, Stage: a.Stage, Reason: in.pausedReason(r.Agent)}
 	}
 	a.Settings = r
 	a.Workflow = "builtin"
@@ -397,14 +422,14 @@ func (c *configView) prepare(a Action, is Issue, in Input) Action {
 	}
 	rec := in.Records[a.Issue]
 	a.Attempt = rec.Attempts[st.Name] + 1
-	if a.Kind == Continue && rec.Stage == st.Name && rec.Attempts[st.Name] > 0 {
+	if a.Kind == Continue && rec.Stage == st.Name && rec.began(st.Name) {
 		// The attempt that was cut off goes on. A person who sets run
 		// again starts the count of its resumes over.
 		a.Attempt = rec.Attempts[st.Name]
 		if _, again := in.Stopped[a.Issue]; !again {
 			n := rec.Resumes[st.Name]
 			if n >= c.Limits.Resumes {
-				return Action{Kind: Stop, Issue: a.Issue, Stage: a.Stage, Reason: c.cutOff(st.Name, n)}
+				return Action{Kind: Stop, Issue: a.Issue, Stage: a.Stage, Reason: c.cutOff(st.Name, n, "")}
 			}
 			a.Resumes = n + 1
 		}
@@ -413,9 +438,13 @@ func (c *configView) prepare(a Action, is Issue, in Input) Action {
 }
 
 // cutOff is why an issue stops whose stage was resumed as often as the
-// limits allow.
-func (c *configView) cutOff(stage string, resumes int) string {
-	return fmt.Sprintf("the run of the stage %s ended before the stage did, after %d resumes, which is limits.resumes", stage, resumes)
+// limits allow, with why its last run ended.
+func (c *configView) cutOff(stage string, resumes int, why string) string {
+	s := fmt.Sprintf("the run of the stage %s ended before the stage did, after %d resumes, which is limits.resumes", stage, resumes)
+	if why != "" {
+		s += ": " + why
+	}
+	return s
 }
 
 // StaleReason says that the file changed since opstruss up applied it.
@@ -423,8 +452,8 @@ func StaleReason(parts []string) string {
 	return "opstruss-flow.yaml changed since opstruss up applied it (" + strings.Join(parts, ", ") + "); run opstruss up -d"
 }
 
-func pausedReason(agent string) string {
-	return "the provider of the agent " + agent + " asked to wait"
+func (in Input) pausedReason(agent string) string {
+	return "the agent " + agent + " waits: " + in.Paused[agent]
 }
 
 func (c *configView) missing(issue string, requires []string, in Input) []string {

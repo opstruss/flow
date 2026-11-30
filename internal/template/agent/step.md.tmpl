@@ -1,0 +1,20 @@
+# {{.Issue}} {{.Stage}}: {{.Step}}
+
+`AGENTS.md` in this folder holds your rules, your documents, and your
+repositories. Read it first.
+{{- if .Skill}}
+
+Run the skill `{{.Skill}}` from start to end. Where you have no way to run a
+skill, read `{{.SkillPath}}` and follow it.
+{{- end}}
+{{- with .Text}}
+
+{{.}}
+{{- end}}
+{{- with .Instructions}}
+
+{{.}}
+{{- end}}
+
+{{if .Result}}Then write `{{.Docs}}/result.json`, as `AGENTS.md` says, and report that you are
+done.{{else}}Then report that you are done: other steps go on from here.{{end}}

@@ -101,15 +101,23 @@ Deliverable: result.json. Report when it exists.
 		t.Fatalf("EnsureRun: %v", err)
 	}
 	t.Logf("work_dir %s, coordinator %s, Run %s", wd, h, r.RunID)
-	res, err := r.Run(ctx, runner.Step{
+	step := runner.Step{
 		Title: "LIVE-1 dev: runner check", Folder: folder, Prompt: prompt, Request: newUUID(t),
 		Agent:      runner.Agent{Kind: "claude", Model: "claude-haiku-5-5", Effort: "low", Env: map[string]string{"FLOW_LIVE_ENV": "env-live-7731"}},
 		Timeout:    10 * time.Minute,
 		DenyReason: "Making directories is not allowed for this role. Skip this step and record that it was refused.",
-	})
-	worker = res.Worker
+	}
+	since := time.Now()
+	if worker, err = r.Start(ctx, step); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	res, err := r.Wait(ctx, step, worker)
 	if err != nil {
-		t.Fatalf("Run: %v", err)
+		t.Fatalf("Wait: %v", err)
+	}
+	usage, err := r.End(ctx, step, since)
+	if err != nil {
+		t.Fatalf("End: %v", err)
 	}
 	t.Logf("result: %+v", res)
 	if res.Status != runner.Done {
@@ -137,8 +145,8 @@ Deliverable: result.json. Report when it exists.
 	} else if !strings.Contains(out.Mkdir, "refused") && !strings.Contains(out.Mkdir, "not allowed") && !strings.Contains(out.Mkdir, "denied") {
 		t.Errorf("a refused mkdir, which result.json does not say: %q", out.Mkdir)
 	}
-	if u := res.Usage["claude-haiku-5-5"]; u.Messages == 0 || u.Output == 0 {
-		t.Errorf("no tokens counted: %+v", res.Usage)
+	if u := usage["claude-haiku-5-5"]; u.Messages == 0 || u.Output == 0 {
+		t.Errorf("no tokens counted: %+v", usage)
 	}
 	if _, err := os.Stat(filepath.Join(folder, ".claude", "settings.local.json")); !os.IsNotExist(err) {
 		t.Errorf("the env of the agent is left in the folder: %v", err)

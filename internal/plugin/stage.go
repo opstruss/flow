@@ -22,6 +22,7 @@ import (
 	"github.com/opstruss/flow/internal/config"
 	"github.com/opstruss/flow/internal/core"
 	"github.com/opstruss/flow/internal/git"
+	"github.com/opstruss/flow/internal/runner"
 	"github.com/opstruss/flow/internal/tracker"
 	"github.com/opstruss/flow/internal/workspace"
 )
@@ -49,7 +50,8 @@ type stageTask struct {
 }
 
 // stageTask reads the inputs of a task of a stage. Its claim is of the run
-// that the task is in: another run of the issue has no business in it.
+// that the task is in: another run of the issue has no business in it. A
+// task that a workflow calls gets no stage, which is that of the claim.
 func (c *Call) stageTask() (stageTask, error) {
 	var t stageTask
 	var err error
@@ -57,10 +59,11 @@ func (c *Call) stageTask() (stageTask, error) {
 		return t, err
 	}
 	var stage string
-	for name, v := range map[string]any{"issue": &t.issue, "stage": &stage, "root": &t.dirs.Root, "claim": &t.claim, "record": &t.rec} {
-		if err := c.input(name, v); err != nil {
-			return t, err
-		}
+	if err := c.inputs(map[string]any{"issue": &t.issue, "stage": &stage, "root": &t.dirs.Root, "claim": &t.claim, "record": &t.rec}); err != nil {
+		return t, err
+	}
+	if stage == "" {
+		stage = t.claim.Stage
 	}
 	if !core.IsIssueKey(t.issue) {
 		return t, fmt.Errorf("%q is not the key of an issue", t.issue)
@@ -122,16 +125,32 @@ func coreBegin(c *Call) error {
 	case from != t.stage.Working:
 		return fmt.Errorf("the claim of %s expects the state %s, which the stage %s neither takes issues from nor works in", t.issue, from, t.stage.Name)
 	}
+	step, err := c.working(t)
+	if err != nil {
+		return err
+	}
+	if step != "" {
+		c.logf("a worker may be at the step %s; the worktrees and the folder stay as they are", step)
+	}
 	rec := t.rec
 	rec.V, rec.Issue, rec.Stage, rec.Blockers = core.MemoryVersion, t.issue, t.stage.Name, nil
 	rec.Attempts = with(t.rec.Attempts, t.stage.Name, t.claim.Attempt)
 	rec.Resumes = with(t.rec.Resumes, t.stage.Name, t.claim.Resumes)
 	s := t.claim.Settings
 	return c.WriteOutputs(map[string]any{
-		"from": from, "to": to, "record": rec, "before": c.raw("record"),
+		"from": from, "to": to, "record": rec, "before": c.raw("record"), "working": step != "",
 		"facts": map[string]string{"state": "running", "stage": stageFact(t.claim), "run": t.run,
 			"agent": strings.TrimSpace(s.Agent + " " + s.Model + " " + s.Effort)},
 	})
+}
+
+// working is the step of the attempt that a worker may be at, or "".
+func (c *Call) working(t stageTask) (string, error) {
+	steps, err := c.steps(t.issue)
+	if err != nil {
+		return "", err
+	}
+	return core.Working(t.claim, steps), nil
 }
 
 // stageFact names a stage of an issue in its status.
@@ -160,10 +179,8 @@ func coreGit(c *Call) error {
 		return err
 	}
 	var in struct{ repo, op, issue, root, branch string }
-	for name, v := range map[string]any{"repo": &in.repo, "op": &in.op, "issue": &in.issue, "root": &in.root, "default_branch": &in.branch} {
-		if err := c.input(name, v); err != nil {
-			return err
-		}
+	if err := c.inputs(map[string]any{"repo": &in.repo, "op": &in.op, "issue": &in.issue, "root": &in.root, "default_branch": &in.branch}); err != nil {
+		return err
 	}
 	repo := cfg.Repos[in.repo]
 	switch {
@@ -267,8 +284,16 @@ func coreFolder(c *Call) error {
 	if err != nil {
 		return err
 	}
+	step, err := c.working(t)
+	if err != nil {
+		return err
+	}
+	if step != "" {
+		c.logf("a worker may be at the step %s; the folder stays as it is", step)
+		return nil
+	}
 	role := t.cfg.Roles[t.stage.Role]
-	docs := workspace.Documents{Since: t.rec.Since}
+	docs := workspace.Documents{Since: t.rec.Since, Told: core.ToldOf(t.cfg, t.issue, t.rec)}
 	if docs.Issue, err = tr.Read(ctx, t.issue); err != nil {
 		return err
 	}
@@ -372,22 +397,28 @@ func (b *tailBuffer) Write(p []byte) (int, error) {
 
 // ending is why a task of a stage failed, which finish tells the issue.
 type ending struct {
-	Run    string `json:"run"`
+	Run string `json:"run"`
+	// Task names the task for a person, or is "" when Reason does.
 	Task   string `json:"task"`
 	Reason string `json:"reason"`
+	// Kind is the kind of the end of a step, or "" for a failure.
+	Kind string `json:"kind,omitempty"`
 }
 
 func endingFile(dirs workspace.Dirs, issue string) string {
 	return filepath.Join(dirs.OwnDir(issue), "end.json")
 }
 
-// stageTasks are the tasks whose failure ends a stage.
-var stageTasks = []string{"begin", "git", "folder", "step", "check", "builtin"}
+// stageTasks are the tasks whose failure ends a stage, by their plugins.
+var stageTasks = map[string][]string{
+	"core":   {"begin", "git", "folder", "builtin", "step", "step-end", "check", "tasks-left"},
+	"runner": {"coordinator", "start", "wait"},
+}
 
 // keepEnding keeps why a task of a stage failed. It is of use only: that it
 // cannot is no other failure.
 func (c *Call) keepEnding(failed error) {
-	if c.Plugin != "core" || !slices.Contains(stageTasks, c.Task) || failed == nil {
+	if failed == nil || !slices.Contains(stageTasks[c.Plugin], c.Task) {
 		return
 	}
 	cfg, err := c.Config()
@@ -395,19 +426,53 @@ func (c *Call) keepEnding(failed error) {
 		return
 	}
 	var issue, root string
-	if c.input("issue", &issue) != nil || c.input("root", &root) != nil || !core.IsIssueKey(issue) {
+	if c.inputs(map[string]any{"issue": &issue, "root": &root}) != nil || !core.IsIssueKey(issue) {
 		return
 	}
 	work, err := workDir(cfg, root)
 	if err != nil {
 		return
 	}
-	dirs := workspace.Dirs{Root: root, Work: work}
-	b, err := json.Marshal(ending{Run: os.Getenv("OPSTRUSS_RUN"), Task: c.Task, Reason: failed.Error()})
-	if err != nil || os.MkdirAll(dirs.OwnDir(issue), 0o755) != nil {
-		return
+	e := ending{Run: os.Getenv("OPSTRUSS_RUN"), Task: c.Task, Reason: failed.Error()}
+	if c.Plugin == "runner" || c.Task == "step" || c.Task == "step-end" {
+		// Its errors say what it is.
+		e.Task = ""
 	}
-	_ = os.WriteFile(endingFile(dirs, issue), b, 0o600)
+	var waits *waitingError
+	switch {
+	case errors.Is(failed, runner.ErrUnreachable):
+		e.Kind = core.EndPaused
+	case errors.As(failed, &waits):
+		e.Kind = core.EndWaiting
+	}
+	_ = writeEnding(workspace.Dirs{Root: root, Work: work}, issue, e)
+}
+
+// writeEnding keeps why a stage ends.
+func writeEnding(dirs workspace.Dirs, issue string, e ending) error {
+	b, err := json.Marshal(e)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dirs.OwnDir(issue), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(endingFile(dirs, issue), b, 0o600)
+}
+
+// ending reads why a stage ends, when a task of its run kept that.
+func (t stageTask) ending() (e ending, ok bool) {
+	b, err := os.ReadFile(endingFile(t.dirs, t.issue))
+	return e, err == nil && json.Unmarshal(b, &e) == nil && e.Run == t.run
+}
+
+// steps are the steps of an issue, from the input steps.
+func (c *Call) steps(issue string) ([]core.Step, error) {
+	var kv map[string]jsontext.Value
+	if err := c.input("steps", &kv); err != nil {
+		return nil, err
+	}
+	return core.ReadSteps(kv, issue)
 }
 
 // The ends of a stage, for the component.
@@ -457,15 +522,29 @@ func coreFinish(c *Call) error {
 		c.logf("the run was cancelled; dispatch decides")
 		return c.WriteOutputs(out)
 	}
+	steps, err := c.steps(t.issue)
+	if err != nil {
+		return err
+	}
+	tokens := core.TokensText(t.cfg, steps)
+	out.Facts["tokens"] = tokens
 	stop := func(reason string, keep bool) error {
 		c.logf("%s stops: %s", t.issue, reason)
 		out.End, out.Keep = endStop, keep
-		out.Stopped = &core.Stopped{V: core.MemoryVersion, Issue: t.issue, Stage: t.stage.Name, Reason: reason, Run: t.run, At: time.Now().UTC()}
+		out.Stopped = &core.Stopped{V: core.MemoryVersion, Issue: t.issue, Stage: t.stage.Name, Reason: reason, Run: t.run, Tokens: tokens, At: time.Now().UTC()}
+		if keep {
+			out.Stopped.Worker = t.claim.Worker
+		}
 		return c.WriteOutputs(out)
 	}
 	ctx, cancel := cancellable()
 	defer cancel()
 	if outcome != "success" {
+		e, known := t.ending()
+		if known && (e.Kind == core.EndCut || e.Kind == core.EndPaused) {
+			c.logf("%s goes on by itself: %s", t.issue, e.Reason)
+			return c.WriteOutputs(out)
+		}
 		// A stage whose issue a person moved is cancelled, and may fail for
 		// that: there is nothing to tell the issue then.
 		moved, err := c.moved(ctx, t)
@@ -476,7 +555,14 @@ func coreFinish(c *Call) error {
 			c.logf("%s is not in %s any more; dispatch decides", t.issue, t.claim.State)
 			return c.WriteOutputs(out)
 		}
-		return stop(c.failure(t), false)
+		if !known {
+			return stop("a step of the workflow "+t.claim.Workflow+" failed; opstruss runs "+t.run+" shows which", false)
+		}
+		reason := e.Reason
+		if e.Task != "" {
+			reason = e.Task + ": " + reason
+		}
+		return stop(reason, e.Kind == core.EndWaiting)
 	}
 	unlock, err := t.dirs.Lock(ctx, t.issue, t.run, c.Log)
 	if err != nil {
@@ -484,29 +570,27 @@ func coreFinish(c *Call) error {
 	}
 	defer unlock()
 	role := t.role()
-	typed, err := role.Typed()
-	if err != nil {
-		return err
-	}
-	b, err := role.Result()
+	res, err := t.result()
 	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		return stop("the stage "+t.stage.Name+" ended without specs/"+t.issue+"/"+core.ResultFile, false)
 	case err != nil:
 		return stop(err.Error(), false)
-	}
-	res, err := core.ParseResult(b, t.cfg, t.stage, typed)
-	if err != nil {
-		return stop(err.Error(), false)
+	case res == nil && !t.ran():
+		return stop("the workflow "+t.claim.Workflow+" ran no step: run-stage in opstruss.yaml has no block for it", false)
+	case res == nil:
+		return stop("the stage "+t.stage.Name+" ended without specs/"+t.issue+"/"+core.ResultFile, false)
 	}
 	if err := role.Check(ctx); err != nil {
 		return stop(err.Error(), false)
 	}
-	if t.cfg.Roles[t.stage.Role].Code == "write" || t.stage.Kind == "merge" {
+	writes := t.cfg.Roles[t.stage.Role].Code == "write" || t.stage.Kind == "merge"
+	if writes && res.Verdict == core.Pass {
 		return stop("the stage "+t.stage.Name+" writes code, which this version does not publish yet", false)
 	}
-	if _, err := role.Collect(); err != nil {
-		return stop(err.Error(), false)
+	// What a planner or a developer did not finish stays where it is.
+	if res.Verdict == core.Pass || !writes && t.stage.SettingsName() != "plan" {
+		if _, err := role.Collect(); err != nil {
+			return stop(err.Error(), false)
+		}
 	}
 	j := core.Judge(t.cfg, t.claim, t.rec, res)
 	if j.Stop != "" {
@@ -546,12 +630,32 @@ func (c *Call) moved(ctx context.Context, t stageTask) (bool, error) {
 	return is.Outside || is.State != t.claim.State && (t.claim.Target == "" || is.State != t.claim.Target), nil
 }
 
-// failure is why the block of the stage failed.
-func (c *Call) failure(t stageTask) string {
-	var e ending
-	b, err := os.ReadFile(endingFile(t.dirs, t.issue))
-	if err == nil && json.Unmarshal(b, &e) == nil && e.Run == t.run {
-		return e.Task + ": " + e.Reason
+// result reads the result of the stage, or gives nil when there is none.
+func (t stageTask) result() (*core.Result, error) {
+	typ, err := t.role().Type()
+	if err != nil {
+		return nil, err
 	}
-	return "a step of the workflow " + t.claim.Workflow + " failed; opstruss runs " + t.run + " shows which"
+	b, err := t.role().Result()
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return core.ParseResult(b, t.cfg, t.stage, typ != "")
+}
+
+// markRan keeps that a step of a workflow ran in the run, so that a workflow
+// that run-stage does not call is told from one without a result.
+func (t stageTask) markRan() error {
+	if err := os.MkdirAll(t.dirs.OwnDir(t.issue), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(t.dirs.OwnDir(t.issue), "ran"), []byte(t.run), 0o600)
+}
+
+func (t stageTask) ran() bool {
+	b, err := os.ReadFile(filepath.Join(t.dirs.OwnDir(t.issue), "ran"))
+	return err == nil && string(b) == t.run
 }

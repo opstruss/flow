@@ -46,12 +46,13 @@ func (c *Call) Config() (*config.Config, error) {
 	return cfg, nil
 }
 
-// WriteOutputs writes the outputs of the task.
+// WriteOutputs writes the outputs of the task. A map that is nil is null,
+// which the component tells from an empty one.
 func (c *Call) WriteOutputs(v any) error {
 	if c.Output == "" {
 		return errors.New("no $OPSTRUSS_OUTPUT to write the outputs to")
 	}
-	b, err := json.Marshal(v, json.Deterministic(true))
+	b, err := json.Marshal(v, json.Deterministic(true), json.FormatNilMapAsNull(true))
 	if err != nil {
 		return err
 	}
@@ -64,7 +65,7 @@ type task func(c *Call) error
 // OpsTruss Flow brings fails with what is missing, rather than doing
 // nothing.
 var tasks = map[string]map[string]task{
-	"core":     {"builtin": notBuilt, "step": notBuilt, "check": notBuilt, "tasks-left": notBuilt},
+	"core":     {},
 	"tracker":  {"plan": notBuilt, "up": notBuilt},
 	"repo":     {"plan": notBuilt, "up": notBuilt},
 	"identity": {"plan": notBuilt, "up": notBuilt},

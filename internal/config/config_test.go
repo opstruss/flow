@@ -139,6 +139,7 @@ func TestErrors(t *testing.T) {
 		{"tokens", func(m map[string]any) { obj(m, "limits")["issue_tokens"] = "20X" }, "/limits/issue_tokens", "number of tokens"},
 		{"stage over issue tokens", func(m map[string]any) { obj(m, "limits")["stage_tokens"] = "30M" }, "/limits/stage_tokens", "more than issue_tokens"},
 		{"duration", func(m map[string]any) { obj(m, "limits")["step_timeout"] = "2 hours" }, "/limits/step_timeout", "not a duration"},
+		{"long step", func(m map[string]any) { obj(m, "limits")["step_timeout"] = "25h" }, "/limits/step_timeout", "must be 24h or less"},
 		{"no active issues", func(m map[string]any) { obj(m, "limits")["active_issues"] = 0 }, "/limits/active_issues", "1 or more"},
 		{"team example", func(m map[string]any) { obj(m, "tracker")["team"] = "<TEAM>" }, "/tracker/team", "the example that init wrote"},
 		{"team lowercase", func(m map[string]any) { obj(m, "tracker")["team"] = "eng" }, "/tracker/team", "not the key of a team"},

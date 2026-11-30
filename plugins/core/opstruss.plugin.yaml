@@ -21,7 +21,7 @@ tasks:
     outputs:
       cancel: {type: object, description: 'The runs to cancel, by the name of the issue in kv: claim and run'}
       end: {type: object, description: 'The claims to drop: claim, and the worker to let go'}
-      reinstall: {type: object, description: 'The issues that a person set run on again: record, before, and stopped'}
+      reinstall: {type: object, description: 'The issues that a person set run on again: record, before, stopped, and the worker to let go'}
       start: {type: object, description: 'The stages to start: claim, and what kv holds before it'}
       stop: {type: object, description: 'The issues that stop: issue, stopped, before, claim, and the worker to let go'}
       move: {type: object, description: 'The issues to send back: issue, from, to, and posts'}
@@ -72,11 +72,13 @@ tasks:
       claim: {type: object, required: true, description: 'kv claim-<issue>'}
       record: {type: object, description: 'kv issue-<issue>'}
       workflow: {type: string, required: true, description: 'The workflow of the stage, or builtin'}
+      steps: {type: object, default: {}, description: 'kv step-<issue>-*'}
       config: {type: object, required: true, description: 'opstruss-flow.yaml, as fromYAML reads it'}
       root: {type: string, required: true, description: 'The directory of the workspace'}
     outputs:
       from: {type: string, description: 'The state that the issue is in'}
       to: {type: string, description: 'The working state, or nothing'}
+      working: {type: boolean, description: 'Whether a worker may be in the folder of the issue'}
       record: {type: object, description: 'The record to write in place of before'}
       before: {type: object}
       facts: {type: object, description: 'What the status of the issue says'}
@@ -88,19 +90,23 @@ tasks:
       stage: {type: string, required: true, description: 'The name of the stage in stages'}
       claim: {type: object, required: true, description: 'kv claim-<issue>'}
       record: {type: object, description: 'kv issue-<issue>'}
+      steps: {type: object, default: {}, description: 'kv step-<issue>-*'}
       config: {type: object, required: true, description: 'opstruss-flow.yaml, as fromYAML reads it'}
       root: {type: string, required: true, description: 'The directory of the workspace'}
       credentials: {type: object, sensitive: true, default: {}, description: 'The value of each secret that opstruss-flow.yaml names'}
       tracker: {type: object, required: true, description: 'The outputs of the unit tracker'}
     run: [opstruss-flow, plugin, --catalog, 0.0.1-dev, core, folder]
   builtin:
-    description: 'Runs the built-in workflow of a stage for the type of the issue'
+    description: 'Gives the steps of the built-in workflow of a stage, for the type of the issue'
     inputs:
       issue: {type: string, required: true, description: 'The key of the issue, as ENG-12'}
       stage: {type: string, required: true, description: 'The name of the stage in stages'}
+      claim: {type: object, required: true, description: 'kv claim-<issue>'}
       config: {type: object, required: true, description: 'opstruss-flow.yaml, as fromYAML reads it'}
       root: {type: string, required: true, description: 'The directory of the workspace'}
-      credentials: {type: object, sensitive: true, default: {}, description: 'The value of each secret that opstruss-flow.yaml names'}
+    outputs:
+      steps: {type: array, items: {type: object}, description: 'Each step: id, skill, prompt, files, and result'}
+      check: {type: boolean, description: 'Whether the checks of the repositories come after them'}
     run: [opstruss-flow, plugin, --catalog, 0.0.1-dev, core, builtin]
   finish:
     description: 'Checks what a stage left, takes what it wrote, and decides where its issue goes'
@@ -110,6 +116,7 @@ tasks:
       claim: {type: object, required: true, description: 'kv claim-<issue>'}
       record: {type: object, description: 'kv issue-<issue>'}
       stopped: {type: object, description: 'kv stopped-<issue>'}
+      steps: {type: object, default: {}, description: 'kv step-<issue>-*'}
       outcome: {type: string, required: true, description: 'How the block of the stage ended'}
       config: {type: object, required: true, description: 'opstruss-flow.yaml, as fromYAML reads it'}
       root: {type: string, required: true, description: 'The directory of the workspace'}
@@ -129,34 +136,86 @@ tasks:
       facts: {type: object, description: 'What the status of the issue says'}
     run: [opstruss-flow, plugin, --catalog, 0.0.1-dev, core, finish]
   step:
-    description: 'Runs one step of an agent in the folder of the role, or skips one that is done'
+    description: 'Makes the folder of the role ready for a step of an agent, and says how it starts, unless it is done'
     inputs:
       issue: {type: string, required: true, description: 'The key of the issue, as ENG-12'}
       id: {type: string, required: true, description: 'The id of the step, unique in an attempt'}
-      skill: {type: string, description: 'A skill of spec-kit that the step runs'}
-      prompt: {type: string, description: 'A prompt of prompts/, or a built-in one'}
-      instructions: {type: string, description: 'More instructions for the agent'}
-      role: {type: string, description: 'The role, in place of the role of the stage'}
+      skill: {type: string, default: '', description: 'A skill of spec-kit that the step runs'}
+      prompt: {type: string, default: '', description: 'A prompt of prompts/, or a built-in one'}
+      instructions: {type: string, default: '', description: 'More instructions for the agent'}
+      role: {type: string, default: '', description: 'The role, in place of the role of the stage'}
       files: {type: array, items: {type: string}, default: [], description: 'Files that the step must leave in specs/<issue>/'}
+      result: {type: boolean, default: true, description: 'Whether the step writes the result of the stage'}
+      claim: {type: object, required: true, description: 'kv claim-<issue>'}
+      record: {type: object, description: 'kv issue-<issue>'}
+      steps: {type: object, default: {}, description: 'kv step-<issue>-*'}
+      session: {type: object, description: 'kv runner-<issue>'}
+      branches: {type: object, default: {}, description: 'The default branch of each repository'}
       config: {type: object, required: true, description: 'opstruss-flow.yaml, as fromYAML reads it'}
       root: {type: string, required: true, description: 'The directory of the workspace'}
-      credentials: {type: object, sensitive: true, default: {}, description: 'The value of each secret that opstruss-flow.yaml names'}
+    outputs:
+      run: {type: boolean, description: 'Whether an agent works on the step now'}
+      key: {type: string, description: 'The key of the step in kv'}
+      step: {type: object, description: 'What kv holds of the step in place of before'}
+      before: {type: object}
+      session: {type: object, description: 'What kv runner-<issue> holds in place of session_before'}
+      session_before: {type: object}
+      start: {type: object, description: 'title, folder, prompt, request, follow_up, and since, for the runner'}
+      facts: {type: object, description: 'What the status of the issue says'}
     run: [opstruss-flow, plugin, --catalog, 0.0.1-dev, core, step]
+  step-end:
+    description: 'Judges how a step ended: from the report of its worker, and from what it left'
+    inputs:
+      issue: {type: string, required: true, description: 'The key of the issue, as ENG-12'}
+      id: {type: string, required: true, description: 'The id of the step'}
+      skill: {type: string, default: '', description: 'A skill of spec-kit that the step runs'}
+      prompt: {type: string, default: '', description: 'A prompt of prompts/, or a built-in one'}
+      files: {type: array, items: {type: string}, default: [], description: 'Files that the step must leave in specs/<issue>/'}
+      result: {type: boolean, default: true, description: 'Whether the step writes the result of the stage'}
+      claim: {type: object, required: true, description: 'kv claim-<issue>'}
+      step: {type: object, required: true, description: 'What kv holds of the step'}
+      worker: {type: string, default: '', description: 'The worker, or nothing for one that did not start'}
+      status: {type: string, default: '', description: 'How the runner says that it ended, or nothing when no one waited until then'}
+      summary: {type: string, default: '', description: 'What the worker reported, or why it did not'}
+      denied: {type: array, items: {type: string}, default: [], description: 'The prompts for permission that were refused'}
+      reset_at: {type: string, default: '', description: 'Until when the provider of the agent refuses'}
+      usage: {type: object, default: {}, description: 'The tokens by model'}
+      config: {type: object, required: true, description: 'opstruss-flow.yaml, as fromYAML reads it'}
+      root: {type: string, required: true, description: 'The directory of the workspace'}
+    outputs:
+      step: {type: object, description: 'What kv holds of the step from here on'}
+      reason: {type: string, description: 'Why the run of the stage ends here, or nothing'}
+      worker: {type: string, description: 'The worker that the claim keeps, or nothing'}
+      release: {type: string, description: 'The worker to let go, or nothing'}
+      cut: {type: string, description: 'Why the stage goes on by itself, or nothing'}
+      free: {type: boolean, description: 'Whether that does not count as a resume'}
+      agent: {type: string, description: 'The agent to leave alone, or nothing'}
+      pause: {type: string, description: 'For how long, as 15m0s'}
+      facts: {type: object, description: 'What the status of an issue that waits says, or nothing'}
+    run: [opstruss-flow, plugin, --catalog, 0.0.1-dev, core, step-end]
   check:
     description: 'Runs check of each repository that the branch changed'
     inputs:
       issue: {type: string, required: true, description: 'The key of the issue, as ENG-12'}
+      claim: {type: object, required: true, description: 'kv claim-<issue>'}
+      steps: {type: object, default: {}, description: 'kv step-<issue>-*'}
+      branches: {type: object, default: {}, description: 'The default branch of each repository'}
       config: {type: object, required: true, description: 'opstruss-flow.yaml, as fromYAML reads it'}
       root: {type: string, required: true, description: 'The directory of the workspace'}
-      credentials: {type: object, sensitive: true, default: {}, description: 'The value of each secret that opstruss-flow.yaml names'}
+    outputs:
+      reason: {type: string, description: 'Why a check failed, or nothing'}
+      key: {type: string, description: 'The key in kv of the step that goes on, or nothing'}
+      step: {type: object, description: 'What kv holds of it in place of before'}
+      before: {type: object}
     run: [opstruss-flow, plugin, --catalog, 0.0.1-dev, core, check]
   tasks-left:
     description: 'Counts the tasks of tasks.md that are not done, and whether the last step lowered that count'
     inputs:
       issue: {type: string, required: true, description: 'The key of the issue, as ENG-12'}
+      claim: {type: object, required: true, description: 'kv claim-<issue>'}
+      steps: {type: object, default: {}, description: 'kv step-<issue>-*'}
       config: {type: object, required: true, description: 'opstruss-flow.yaml, as fromYAML reads it'}
       root: {type: string, required: true, description: 'The directory of the workspace'}
-      credentials: {type: object, sensitive: true, default: {}, description: 'The value of each secret that opstruss-flow.yaml names'}
     outputs:
       left: {type: integer}
       progress: {type: boolean}

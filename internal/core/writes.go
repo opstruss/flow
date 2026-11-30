@@ -42,12 +42,13 @@ type EndClaim struct {
 	Worker string         `json:"worker"`
 }
 
-// ReinstallIssue is a record to write in place of Before, and the mark of the
-// stop to remove.
+// ReinstallIssue is a record to write in place of Before, the mark of the
+// stop to remove, and the worker to let go.
 type ReinstallIssue struct {
 	Record  Record         `json:"record"`
 	Before  jsontext.Value `json:"before"`
 	Stopped jsontext.Value `json:"stopped"`
+	Worker  string         `json:"worker"`
 }
 
 // StartStage is the claim of a stage to write in place of Before, and the run
@@ -111,7 +112,7 @@ func WritesOf(in Input, kv map[string]jsontext.Value, acts []Action) Writes {
 		case Drop, Release:
 			w.End[name] = EndClaim{Claim: held(ClaimKey, name), Worker: a.Worker}
 		case Reinstall:
-			w.Reinstall[name] = ReinstallIssue{Record: in.reinstalled(a.Issue), Before: held(RecordKey, name), Stopped: held(StoppedKey, name)}
+			w.Reinstall[name] = ReinstallIssue{Record: in.reinstalled(a.Issue), Before: held(RecordKey, name), Stopped: held(StoppedKey, name), Worker: a.Worker}
 		case Stop:
 			st := StopIssue{Issue: a.Issue, Before: held(StoppedKey, name), Claim: held(ClaimKey, name), Worker: a.Worker}
 			if mark, ok := in.Stopped[a.Issue]; ok && !mark.Told {
@@ -142,7 +143,7 @@ func WritesOf(in Input, kv map[string]jsontext.Value, acts []Action) Writes {
 			}
 		case NewClaim, Continue, Resume:
 			w.Start[name] = StartStage{Before: held(ClaimKey, name), Claim: Claim{V: MemoryVersion, Issue: a.Issue, Stage: a.Stage,
-				Workflow: a.Workflow, Attempt: a.Attempt, Settings: a.Settings, State: a.State, Started: in.Now, Resumes: a.Resumes}}
+				Workflow: a.Workflow, Attempt: a.Attempt, Settings: a.Settings, State: a.State, Started: in.Now, Resumes: a.Resumes, Worker: a.Worker}}
 		}
 	}
 	return w

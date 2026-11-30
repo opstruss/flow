@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 )
 
 var (
@@ -329,6 +330,9 @@ var (
 	repoPattern  = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 )
 
+// stepTimeoutMost is the longest step that the component waits for.
+const stepTimeoutMost = 24 * time.Hour
+
 func (k *checker) limits() {
 	l := k.c.Limits
 	for _, f := range []struct {
@@ -344,6 +348,9 @@ func (k *checker) limits() {
 		if f.v < f.least {
 			k.add("/limits/"+f.key, "must be %d or more", f.least)
 		}
+	}
+	if l.StepTimeout > Duration(stepTimeoutMost) {
+		k.add("/limits/step_timeout", "must be %s or less", strings.TrimSuffix(stepTimeoutMost.String(), "0m0s"))
 	}
 	if l.StageTokens > l.IssueTokens {
 		k.add("/limits/stage_tokens", "more than issue_tokens, which bounds every stage too")

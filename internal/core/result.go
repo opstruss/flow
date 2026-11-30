@@ -158,15 +158,15 @@ func ParseResult(data []byte, cfg *config.Config, st *config.Stage, typed bool) 
 
 var slugPattern = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 
-// slugMost is the longest slug.
-const slugMost = 50
+// SlugMost is the longest slug.
+const SlugMost = 50
 
 func checkChange(c *Change, cfg *config.Config, role *config.Role, add func(string, ...any)) {
 	if role.Code != "write" {
 		add("change is only for a role that writes code")
 	}
-	if !slugPattern.MatchString(c.Slug) || len(c.Slug) > slugMost {
-		add("change.slug %q is not lowercase letters, digits, and -, at most %d of them", c.Slug, slugMost)
+	if !slugPattern.MatchString(c.Slug) || len(c.Slug) > SlugMost {
+		add("change.slug %q is not lowercase letters, digits, and -, at most %d of them", c.Slug, SlugMost)
 	}
 	for _, name := range slices.Sorted(maps.Keys(c.Repos)) {
 		rc := c.Repos[name]

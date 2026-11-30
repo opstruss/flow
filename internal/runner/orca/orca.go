@@ -10,13 +10,16 @@ package orca
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -42,9 +45,10 @@ type Runner struct {
 	Poll time.Duration
 	// Log gets a line for each thing that the runner does.
 	Log io.Writer
-	// now is the clock, and exec runs orca, for tests.
-	now  func() time.Time
-	exec func(ctx context.Context, args []string) (stdout, stderr []byte, err error)
+	// Exec runs orca in place of the program, for tests.
+	Exec func(ctx context.Context, args []string) (stdout, stderr []byte, err error)
+	// now is the clock, for tests.
+	now func() time.Time
 }
 
 var _ runner.Runner = (*Runner)(nil)
@@ -58,6 +62,12 @@ type Error struct {
 
 func (e *Error) Error() string {
 	return fmt.Sprintf("orca %s: %s: %s", e.Command, e.Code, e.Message)
+}
+
+// Is makes errors.Is(err, runner.ErrUnreachable) true for a command that did
+// not reach the runtime of Orca, as while the app is not running.
+func (e *Error) Is(target error) bool {
+	return target == runner.ErrUnreachable && strings.HasPrefix(e.Code, "runtime_")
 }
 
 // IsCode reports whether err is an Error with the code.
@@ -88,9 +98,9 @@ func (r *Runner) call(ctx context.Context, out any, args ...string) error {
 	}
 	var stdout, stderr bytes.Buffer
 	var runErr error
-	if r.exec != nil {
+	if r.Exec != nil {
 		var o, e []byte
-		o, e, runErr = r.exec(ctx, append(args, "--json"))
+		o, e, runErr = r.Exec(ctx, append(args, "--json"))
 		stdout.Write(o)
 		stderr.Write(e)
 	} else {
@@ -266,39 +276,48 @@ func (r *Runner) show(ctx context.Context, dispatch string) (worker, error) {
 	return w, err
 }
 
-// Run runs a step and waits for it; see runner.Runner.
-func (r *Runner) Run(ctx context.Context, s runner.Step) (runner.Result, error) {
+// Start starts the worker of a step; see runner.Runner.
+func (r *Runner) Start(ctx context.Context, s runner.Step) (string, error) {
+	if r.Coordinator == "" || r.RunID == "" {
+		return "", errors.New("the runner has no coordinator or Run: EnsureCoordinator and EnsureRun come first")
+	}
+	if err := writeEnv(s.Folder, s.Agent); err != nil {
+		return "", err
+	}
+	id, err := r.begin(ctx, s)
+	if err != nil && ctx.Err() != nil {
+		r.stopStarted(s)
+	}
+	return id, err
+}
+
+// Wait waits for the worker of a step; see runner.Runner.
+func (r *Runner) Wait(ctx context.Context, s runner.Step, worker string) (runner.Result, error) {
 	if r.Coordinator == "" || r.RunID == "" {
 		return runner.Result{}, errors.New("the runner has no coordinator or Run: EnsureCoordinator and EnsureRun come first")
 	}
-	start := r.clock()
-	if err := writeEnv(s.Folder, s.Agent); err != nil {
-		return runner.Result{}, err
-	}
-	defer removeEnv(s.Folder)
-	id, err := r.begin(ctx, s)
-	if err != nil {
-		if ctx.Err() != nil && s.FollowUp == nil {
-			r.stopStarted(s)
-		}
-		return runner.Result{}, err
-	}
-	res := runner.Result{Worker: id}
-	err = r.wait(ctx, s, start, &res)
+	var res runner.Result
+	err := r.wait(ctx, s, worker, &res)
 	if ctx.Err() != nil {
 		// A cancel stops the worker, wherever the step was.
-		r.stopQuietly(id)
+		r.stopQuietly(worker)
 		return res, ctx.Err()
 	}
-	res.Usage = r.usage(ctx, s.Folder, s.Agent.Kind, start)
 	return res, err
+}
+
+// End takes the variables of the agent away, and counts what it used; see
+// runner.Runner.
+func (r *Runner) End(ctx context.Context, s runner.Step, since time.Time) (runner.Usage, error) {
+	err := removeEnv(s.Folder)
+	return r.usage(ctx, s.Folder, s.Agent.Kind, since), err
 }
 
 // stopStarted stops the worker of a step whose start was cancelled before
 // Orca answered: the start with the same request gives the worker that it
 // made, or makes one, which is stopped at once.
 func (r *Runner) stopStarted(s runner.Step) {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	id, err := r.begin(ctx, s)
 	if err != nil {
@@ -308,35 +327,31 @@ func (r *Runner) stopStarted(s runner.Step) {
 	r.stopQuietly(id)
 }
 
+// started is what Orca says of a worker that it started, or that it sent a
+// follow-up to.
+type started struct {
+	DispatchID  string `json:"dispatchId"`
+	State       string `json:"state"`
+	FailedStage string `json:"failedStage"`
+}
+
 // begin starts the worker of the step, goes on with the one that its
 // request started, or sends a follow-up to a worker kept open, and gives
 // the id of the worker.
 func (r *Runner) begin(ctx context.Context, s runner.Step) (string, error) {
-	var res struct {
-		DispatchID  string `json:"dispatchId"`
-		State       string `json:"state"`
-		FailedStage string `json:"failedStage"`
-	}
 	if f := s.FollowUp; f != nil {
-		body, err := os.CreateTemp("", "opstruss-flow-follow-up-*.md")
-		if err != nil {
-			return "", err
+		id, err := r.followUp(ctx, s)
+		var oe *Error
+		if err == nil || !errors.As(err, &oe) || errors.Is(err, runner.ErrUnreachable) {
+			return id, err
 		}
-		defer func() { _ = os.Remove(body.Name()) }()
-		_, err = body.WriteString(f.Body)
-		if err := errors.Join(err, body.Close()); err != nil {
-			return "", err
+		// The worker that was kept open is gone. A request is for one
+		// command, so the start has one of its own.
+		r.logf("%s takes no follow-up: %v; starting another worker", f.Worker, err)
+		if err := r.Release(ctx, f.Worker); err != nil {
+			r.logf("could not release %s: %v", f.Worker, err)
 		}
-		if err := r.inRun(ctx, &res, local("orchestration", "send", "--to", "dispatch:"+f.Worker,
-			"--subject", f.Subject, "--body-file", body.Name(), "--from", r.Coordinator, "--run", r.RunID,
-			"--retry-request", s.Request)...); err != nil {
-			return "", err
-		}
-		if res.DispatchID == "" {
-			return "", errors.New("orca orchestration send gave no worker for the follow-up")
-		}
-		r.logf("sent a follow-up to %s: worker %s", f.Worker, res.DispatchID)
-		return res.DispatchID, nil
+		s.Request = secondRequest(s.Request)
 	}
 	before, err := r.workers(ctx)
 	if err != nil {
@@ -345,6 +360,7 @@ func (r *Runner) begin(ctx context.Context, s runner.Step) (string, error) {
 	if err := r.ensureFolder(ctx, s.Folder); err != nil {
 		return "", err
 	}
+	var res started
 	args := local("orchestration", "worker-start", "--run", r.RunID, "--from", r.Coordinator,
 		"--retry-request", s.Request, "--spec-file", s.Prompt, "--task-title", s.Title,
 		"--worktree", "path:"+s.Folder, "--agent", s.Agent.Kind, "--model", s.Agent.Model,
@@ -371,6 +387,41 @@ func (r *Runner) begin(ctx context.Context, s runner.Step) (string, error) {
 	}
 	r.logf("worker %s runs %q in %s", res.DispatchID, s.Title, s.Folder)
 	return res.DispatchID, nil
+}
+
+// followUp sends the follow-up of the step to the worker that was kept
+// open, and gives the id of the worker that goes on with it.
+func (r *Runner) followUp(ctx context.Context, s runner.Step) (string, error) {
+	f := s.FollowUp
+	body, err := os.CreateTemp("", "opstruss-flow-follow-up-*.md")
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = os.Remove(body.Name()) }()
+	_, err = body.WriteString(f.Body)
+	if err := errors.Join(err, body.Close()); err != nil {
+		return "", err
+	}
+	var res started
+	if err := r.inRun(ctx, &res, local("orchestration", "send", "--to", "dispatch:"+f.Worker,
+		"--subject", f.Subject, "--body-file", body.Name(), "--from", r.Coordinator, "--run", r.RunID,
+		"--retry-request", s.Request)...); err != nil {
+		return "", err
+	}
+	if res.DispatchID == "" {
+		return "", errors.New("orca orchestration send gave no worker for the follow-up")
+	}
+	r.logf("sent a follow-up to %s: worker %s", f.Worker, res.DispatchID)
+	return res.DispatchID, nil
+}
+
+// secondRequest is the id of a second request that a step makes of one: the
+// same each time, so that a call again makes the same request.
+func secondRequest(request string) string {
+	b := sha256.Sum256([]byte("opstruss-flow second request\n" + request))
+	b[6] = b[6]&0x0f | 0x40
+	b[8] = b[8]&0x3f | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
 }
 
 // message is a message of the mailbox of a Run.
@@ -417,15 +468,15 @@ func (m message) payload() payload {
 const noAsk = "No one answers questions here. If a person must decide, write verdict needs_input " +
 	"in result.json with the question in summary, and end; otherwise decide it yourself and say so in summary."
 
-// wait waits for the worker of res until it ends, the step runs out of
-// time, or ctx is cancelled.
-func (r *Runner) wait(ctx context.Context, s runner.Step, start time.Time, res *runner.Result) error {
+// wait waits for the worker until it ends, the step runs out of time, or
+// ctx is cancelled, and says in res how it ended.
+func (r *Runner) wait(ctx context.Context, s runner.Step, id string, res *runner.Result) error {
+	deadline := r.clock().Add(s.Timeout)
 	// A worker that ended while no one waited left its report in the
 	// inbox, and the mailbox holds nothing more for it.
-	if done, err := r.ended(ctx, res); done || err != nil {
+	if done, err := r.ended(ctx, id, res); done || err != nil {
 		return err
 	}
-	deadline := start.Add(s.Timeout)
 	poll := r.Poll
 	if poll <= 0 {
 		poll = 10 * time.Minute
@@ -433,7 +484,7 @@ func (r *Runner) wait(ctx context.Context, s runner.Step, start time.Time, res *
 	for {
 		left := deadline.Sub(r.clock())
 		if left <= 0 {
-			r.stopQuietly(res.Worker)
+			r.stopQuietly(id)
 			res.Status = runner.Interrupted
 			res.Summary = fmt.Sprintf("the worker gave no report within %s", s.Timeout)
 			return nil
@@ -444,7 +495,7 @@ func (r *Runner) wait(ctx context.Context, s runner.Step, start time.Time, res *
 		}
 		for _, m := range msgs {
 			p := m.payload()
-			if p.DispatchID != res.Worker {
+			if p.DispatchID != id {
 				if p.DispatchID != "" {
 					r.logf("mail %s for %s, an earlier worker, left", m.ID, p.DispatchID)
 				}
@@ -462,7 +513,7 @@ func (r *Runner) wait(ctx context.Context, s runner.Step, start time.Time, res *
 				a := p.Approval
 				switch {
 				case a != nil && a.State == "open" && slices.Contains(a.Allowed, "deny"):
-					if err := r.deny(ctx, res.Worker, a, s.DenyReason); err != nil {
+					if err := r.deny(ctx, id, a, s.DenyReason); err != nil {
 						return err
 					}
 					res.Denied = append(res.Denied, a.Summary.Tool+": "+a.Summary.Detail)
@@ -471,8 +522,8 @@ func (r *Runner) wait(ctx context.Context, s runner.Step, start time.Time, res *
 					res.Summary = "the worker waits for a person in Orca: " + m.Subject
 					return nil
 				case p.StopReason == "lost":
-					if w, err := r.show(ctx, res.Worker); err == nil && w.Liveness == "live" {
-						r.logf("Orca lost track of %s, which still runs", res.Worker)
+					if w, err := r.show(ctx, id); err == nil && w.Liveness == "live" {
+						r.logf("Orca lost track of %s, which still runs", id)
 						continue
 					}
 					fallthrough
@@ -491,10 +542,10 @@ func (r *Runner) wait(ctx context.Context, s runner.Step, start time.Time, res *
 	}
 }
 
-// ended reports whether the worker of res is over, and if so fills res
-// from its state and its report in the inbox.
-func (r *Runner) ended(ctx context.Context, res *runner.Result) (bool, error) {
-	w, err := r.show(ctx, res.Worker)
+// ended reports whether the worker is over, and if so fills res from its
+// state and its report in the inbox.
+func (r *Runner) ended(ctx context.Context, id string, res *runner.Result) (bool, error) {
+	w, err := r.show(ctx, id)
 	if err != nil {
 		return false, err
 	}
@@ -513,7 +564,7 @@ func (r *Runner) ended(ctx context.Context, res *runner.Result) (bool, error) {
 		return false, err
 	}
 	for _, m := range inbox.Messages {
-		if p := m.payload(); m.Type == "worker_done" && p.DispatchID == res.Worker {
+		if p := m.payload(); m.Type == "worker_done" && p.DispatchID == id {
 			res.Status = runner.Done
 			if p.Outcome == "failed" {
 				res.Status = runner.Failed
@@ -620,8 +671,13 @@ func (r *Runner) Forget(ctx context.Context, folder string) error {
 	return nil
 }
 
+// envFile is the file of the folder of a role that gives the agent its
+// variables.
+const envFile = ".claude/settings.local.json"
+
 // writeEnv gives the agent its variables. A worker of Orca takes no
-// environment, so they go in the config of the agent in the folder.
+// environment, so they go in the config of the agent in the folder. The
+// agent writes there as well, so no link of it is followed.
 func writeEnv(folder string, a runner.Agent) error {
 	if len(a.Env) == 0 {
 		return nil
@@ -633,14 +689,37 @@ func writeEnv(folder string, a runner.Agent) error {
 	if err != nil {
 		return err
 	}
-	dir := filepath.Join(folder, ".claude")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	root, err := os.OpenRoot(folder)
+	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(dir, "settings.local.json"), b, 0o600)
+	defer func() { _ = root.Close() }()
+	if err := root.MkdirAll(path.Dir(envFile), 0o755); err != nil {
+		return err
+	}
+	if err := root.Remove(envFile); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	f, err := root.OpenFile(envFile, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(b)
+	return errors.Join(err, f.Close())
 }
 
 // removeEnv takes the variables away again, since they may hold secrets.
-func removeEnv(folder string) {
-	_ = os.Remove(filepath.Join(folder, ".claude", "settings.local.json"))
+func removeEnv(folder string) error {
+	root, err := os.OpenRoot(folder)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	if err := root.Remove(envFile); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
 }

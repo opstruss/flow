@@ -15,44 +15,73 @@ import (
 // reads code, and the settings and skills of the role, which would let its
 // next step do more.
 type guard struct {
-	Repos  map[string]git.State `json:"repos"`
-	Claude string               `json:"claude"`
+	Repos map[string]git.State `json:"repos"`
+	// Agent is the digest of each folder with skills and settings.
+	Agent map[string]string `json:"agent"`
 }
 
 // envFile holds the env of the agent while it runs; see the runner.
 const envFile = "settings.local.json"
 
-func (r Role) claudeDigest() (string, error) {
-	return treeDigest(filepath.Join(r.Dir(), ".claude"), func(rel string) bool { return rel == envFile })
+// agentDigests are the digests of the folders with skills and settings.
+func (r Role) agentDigests() (map[string]string, error) {
+	digests := map[string]string{}
+	var err error
+	for _, dir := range agentDirs {
+		if digests[dir], err = treeDigest(filepath.Join(r.Dir(), dir), func(rel string) bool { return rel == envFile }); err != nil {
+			return nil, err
+		}
+	}
+	return digests, nil
 }
 
-func (r Role) guard() (guard, error) {
+// guard is what the role must leave as it is from here on. An attempt that
+// goes on keeps what it had to leave before: what it changed stays a change
+// until a person takes it back. Only the flow moves a worktree, and only to
+// commits that a branch has.
+func (r Role) guard(before *guard) (guard, error) {
 	g := guard{Repos: map[string]git.State{}}
 	var err error
-	if g.Claude, err = r.claudeDigest(); err != nil || r.role().Code == "write" {
+	if g.Agent, err = r.agentDigests(); err != nil || r.role().Code == "write" {
 		return g, err
 	}
+	ctx := context.Background()
 	for _, name := range slices.Sorted(maps.Keys(r.Config.Repos)) {
-		if g.Repos[name], err = (git.Git{Dir: r.RepoDir(r.Issue, name)}).State(context.Background()); err != nil {
+		w := git.Git{Dir: r.RepoDir(r.Issue, name)}
+		st, err := w.State(ctx)
+		if err != nil {
 			return g, err
 		}
+		if before != nil {
+			if old, ok := before.Repos[name]; ok {
+				st.Status = old.Status
+				if known, err := w.OnBranch(ctx, st.Head); err != nil {
+					return g, err
+				} else if !known {
+					st.Head = old.Head
+				}
+			}
+		}
+		g.Repos[name] = st
 	}
 	return g, nil
 }
 
 // Check says what the stage changed that its role may not.
 func (r Role) Check(ctx context.Context) error {
-	var k kept
-	if err := readJSON(r.keptFile(), &k); err != nil {
-		return err
-	}
-	var bad []string
-	claude, err := r.claudeDigest()
+	k, err := r.kept()
 	if err != nil {
 		return err
 	}
-	if claude != k.Guard.Claude {
-		bad = append(bad, "the settings or skills in .claude of the role "+r.Stage.Role)
+	var bad []string
+	digests, err := r.agentDigests()
+	if err != nil {
+		return err
+	}
+	for _, dir := range agentDirs {
+		if digests[dir] != k.Guard.Agent[dir] {
+			bad = append(bad, "the settings or skills in "+dir+" of the role "+r.Stage.Role)
+		}
 	}
 	if r.role().Code != "write" {
 		for _, name := range slices.Sorted(maps.Keys(k.Guard.Repos)) {

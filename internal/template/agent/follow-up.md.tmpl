@@ -1,0 +1,11 @@
+{{if .Paused -}}
+The provider of your agent takes requests again.
+{{- else if .Answers -}}
+A person answered you: `{{.Docs}}/{{.Answers}}` holds what was said on the issue
+since you asked.
+{{- else -}}
+A person set the issue going again, and wrote nothing on it. Decide what you
+asked yourself, from what you know, and write down what you took for granted.
+{{- end}}
+Read `AGENTS.md` again, which is new, and go on with your step to its end.
+{{- if .Result}} `{{.Docs}}/result.json` is gone: write it again at the end.{{end}}

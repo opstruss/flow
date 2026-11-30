@@ -11,6 +11,12 @@
 //	fake-services limit <dir> <seconds>         the quota of the tracker refuses its next call
 //	fake-services up <unit>                     up of a setup unit, as a plugin runs it
 //	fake-services guard <workspace>             waits for a signal, and stops the daemon of the workspace
+//	fake-services orca <dir> <argument>...      a command of orca, whose workers run the program agent of dir
+//	fake-services orca-agent <dir> <worker>     the agent of a worker
+//	fake-services orca-worker <dir> <worker> <what> [argument]...
+//	                                            what an agent does, prompt and tokens, or a person, allow and close
+//	fake-services orca-show <dir>               the workers
+//	fake-services orca-app <dir> down|up        the app ends, or runs again
 //
 // The proxy answers for the hosts of the services with certificates of
 // <dir>/ca.pem, so a program that has HTTPS_PROXY and SSL_CERT_FILE set to
@@ -51,6 +57,7 @@ import (
 
 	"github.com/opstruss/flow/internal/config"
 	"github.com/opstruss/flow/internal/git"
+	"github.com/opstruss/flow/internal/runner/orca/orcatest"
 	"github.com/opstruss/flow/internal/tracker"
 	"github.com/opstruss/flow/internal/tracker/linear/lineartest"
 	"github.com/opstruss/flow/internal/workspace"
@@ -69,7 +76,8 @@ func run(args []string) error {
 		return errors.New("no command")
 	}
 	cmd, args := args[0], args[1:]
-	need := map[string]int{"init": 2, "serve": 1, "issue": 2, "show": 2, "limit": 2, "up": 1, "guard": 1}[cmd]
+	need := map[string]int{"init": 2, "serve": 1, "issue": 2, "show": 2, "limit": 2, "up": 1, "guard": 1,
+		"orca": 1, "orca-agent": 2, "orca-worker": 3, "orca-show": 1, "orca-app": 2}[cmd]
 	if len(args) < need {
 		return fmt.Errorf("%s takes %d arguments", cmd, need)
 	}
@@ -102,6 +110,18 @@ func run(args []string) error {
 		return up(args[0])
 	case "guard":
 		return guard(args[0])
+	case "orca":
+		return orca(args[0], args[1:])
+	case "orca-agent":
+		return orcaAgent(args[0], args[1])
+	case "orca-worker":
+		return orcaWorker(args[0], args[1], args[2], args[3:])
+	case "orca-show":
+		orcaShow(args[0])
+		return nil
+	case "orca-app":
+		orcatest.Edit(args[0], func(s *orcatest.State) { s.Down = args[1] == "down" })
+		return nil
 	}
 	return fmt.Errorf("no command %s", cmd)
 }

@@ -6,6 +6,7 @@ package runner
 
 import (
 	"context"
+	"errors"
 	"time"
 )
 
@@ -101,23 +102,31 @@ type Result struct {
 	Status Status `json:"status"`
 	// Summary is the report of the worker, or why the step ended without
 	// one.
-	Summary string `json:"summary"`
-	// Worker is the id of the worker that ran the step, which Stop,
-	// Release, and FollowUp take.
-	Worker  string    `json:"worker"`
-	Usage   Usage     `json:"usage"`
+	Summary string    `json:"summary"`
 	ResetAt time.Time `json:"reset_at,omitzero"`
 	// Denied lists the prompts for permission that the runner refused, as
 	// "<tool>: <what>".
 	Denied []string `json:"denied,omitempty"`
 }
 
-// Runner runs steps.
+// ErrUnreachable is the error of a call that did not reach the runner, as
+// one that is not running: the same call may succeed later, and a worker
+// may run meanwhile.
+var ErrUnreachable = errors.New("the runner is not reached")
+
+// Runner runs steps. Start, Wait, and End of one step may be calls of
+// different processes, so what Start gives is all that the others need.
 type Runner interface {
-	// Run runs a step, or goes on with the worker of its Request, and
-	// waits until it ends or Timeout passes. A cancel of ctx stops the
-	// worker.
-	Run(ctx context.Context, s Step) (Result, error)
+	// Start starts the worker of a step, or gives the one that a call with
+	// the same Request started, and gives its id, which Wait, Stop, and
+	// Release take. A cancel of ctx stops the worker.
+	Start(ctx context.Context, s Step) (worker string, err error)
+	// Wait waits until the worker of the step ends or Timeout passes. A
+	// cancel of ctx stops the worker.
+	Wait(ctx context.Context, s Step, worker string) (Result, error)
+	// End takes away what Start put in the folder for the time of the
+	// step, and counts what the agent used in the folder since then.
+	End(ctx context.Context, s Step, since time.Time) (Usage, error)
 	// Stop stops a worker that still runs.
 	Stop(ctx context.Context, worker string) error
 	// Release lets a worker go, with what it kept open; one that still

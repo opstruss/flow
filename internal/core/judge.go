@@ -55,7 +55,7 @@ func Judge(cfg *config.Config, cl Claim, rec Record, r *Result) Judgement {
 		j.Posts = append(j.Posts, Note(cl.Issue, purpose(fmt.Sprint("comment ", i)), cl.Stage, a.Body))
 	}
 	j.Type = r.Type
-	j.Record.Judged = purpose("judged")
+	j.Record.Judged = judged(cl.Stage, cl.Attempt)
 	again := rec.Judged == j.Record.Judged
 	if len(r.Scope) > 0 {
 		j.Record.Scope = slices.Sorted(slices.Values(r.Scope))
@@ -83,7 +83,9 @@ func Judge(cfg *config.Config, cl Claim, rec Record, r *Result) Judgement {
 		}
 		j.Record.Rounds[cl.Stage] = rounds
 		j.To = st.Fail
-		j.Posts = append(j.Posts, Note(cl.Issue, purpose("fail"), cl.Stage, r.Summary))
+		note := Note(cl.Issue, "", cl.Stage, r.Summary)
+		note.ID = failPost(cl.Issue, cl.Stage, cl.Attempt)
+		j.Posts = append(j.Posts, note)
 	case Wait:
 		j.Stop = "the stage " + cl.Stage + " waits for another issue, which this version does not link yet: " + r.Summary
 		return j
@@ -115,5 +117,5 @@ func SpecPost(cl Claim, docs map[string]string) Post {
 	for _, name := range config.Documents {
 		vars[name] = cutText(docs[name], docMost, "specs/"+cl.Issue+"/"+name+".md")
 	}
-	return Post{ID: CommentID(cl.Issue, fmt.Sprintf("spec %s %d", cl.Stage, cl.Attempt)), Message: "spec", Vars: vars}
+	return Post{ID: specPost(cl.Issue, cl.Stage, cl.Attempt), Message: "spec", Vars: vars}
 }

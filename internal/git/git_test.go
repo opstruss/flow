@@ -133,11 +133,29 @@ func TestWorktree(t *testing.T) {
 	if st, _ := w.State(ctx); st.Status != "?? new.txt\n" {
 		t.Errorf("status %q", st.Status)
 	}
+	changed := func(want bool) {
+		t.Helper()
+		if got, err := w.Changed(ctx, "main"); err != nil || got != want {
+			t.Errorf("changed %v, %v", got, err)
+		}
+	}
+	changed(true)
 	// So does a commit.
 	local := commit(t, path, "new.txt", "new\n")
 	worktree(false, local)
+	changed(true)
+	for c, want := range map[string]bool{local: false, second: true, first: true} {
+		if got, err := w.OnBranch(ctx, c); err != nil || got != want {
+			t.Errorf("%s is on a branch: %v, %v", c, got, err)
+		}
+	}
 	must(t, path, "checkout", "--quiet", "--detach", second)
+	changed(false) // behind the base
 	worktree(true, third)
+	changed(false)
+	if _, err := w.Changed(ctx, "none"); err == nil {
+		t.Error("a base that is not there")
+	}
 	// And the branch of the issue.
 	must(t, path, "switch", "--quiet", "-c", "fix/a-thing")
 	worktree(false, third)

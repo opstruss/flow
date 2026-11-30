@@ -44,9 +44,16 @@ type Claim struct {
 	Started time.Time `json:"started"`
 	// Resumes counts how often the run of the attempt ended before the
 	// stage did, and the attempt went on in another.
-	Resumes int    `json:"resumes,omitzero"`
-	Step    string `json:"step,omitempty"`
-	Worker  string `json:"worker,omitempty"`
+	Resumes int `json:"resumes,omitzero"`
+	// Step is the step that runs, and Worker its worker: each worker that
+	// the flow started and has not let go is here, or in the mark of the
+	// stop of its issue.
+	Step   string `json:"step"`
+	Worker string `json:"worker"`
+	// Cut is why the run ended before the stage did, when the stage goes on
+	// by itself, and Free that this does not count as a resume.
+	Cut  string `json:"cut"`
+	Free bool   `json:"free"`
 }
 
 // Record is kv issue-<issue>: what an issue keeps from stage to stage,
@@ -75,6 +82,16 @@ type Record struct {
 	Granted time.Time `json:"granted,omitzero"`
 }
 
+// judged names an attempt of a stage whose result was judged.
+func judged(stage string, attempt int) string { return fmt.Sprintf("judged %s %d", stage, attempt) }
+
+// began reports whether the last attempt of a stage began, and its result
+// was not judged yet, so that it can go on.
+func (r Record) began(stage string) bool {
+	n := r.Attempts[stage]
+	return n > 0 && r.Judged != judged(stage, n)
+}
+
 // Stopped is kv stopped-<issue>: why an issue stopped, until a person sets
 // run again.
 type Stopped struct {
@@ -82,9 +99,12 @@ type Stopped struct {
 	Issue  string `json:"issue"`
 	Stage  string `json:"stage"`
 	Reason string `json:"reason"`
-	// Run is the run whose log says more.
-	Run string    `json:"run"`
-	At  time.Time `json:"at"`
+	// Run is the run whose log says more, and Tokens what each stage used.
+	Run    string `json:"run"`
+	Tokens string `json:"tokens,omitempty"`
+	// Worker is the worker that is kept open for the answer of a person.
+	Worker string    `json:"worker,omitempty"`
+	At     time.Time `json:"at"`
 	// Told is true once the issue says so: its comment is there, and its
 	// label is stopped. Until then the stop goes on, whatever was cut off.
 	Told bool `json:"told"`
@@ -100,8 +120,8 @@ type Memory struct {
 	Claims  map[string]Claim
 	Records map[string]Record
 	Stopped map[string]Stopped
-	// Paused holds the agents whose provider asked to wait.
-	Paused map[string]bool
+	// Paused says, for an agent that is left alone for now, why.
+	Paused map[string]string
 	// Unreadable says, for an issue, what kv holds of it that this build
 	// does not read, as what a later version wrote.
 	Unreadable map[string]string
@@ -128,10 +148,14 @@ func CompareKeys(a, b string) int {
 // stopped issues, and paused agents.
 func ReadMemory(kv map[string]jsontext.Value) Memory {
 	m := Memory{Claims: map[string]Claim{}, Records: map[string]Record{}, Stopped: map[string]Stopped{},
-		Paused: map[string]bool{}, Unreadable: map[string]string{}}
+		Paused: map[string]string{}, Unreadable: map[string]string{}}
 	for key, raw := range kv {
 		if agent, ok := strings.CutPrefix(key, PausedKey); ok {
-			m.Paused[agent] = true
+			var p struct {
+				Reason string `json:"reason"`
+			}
+			_ = json.Unmarshal(raw, &p)
+			m.Paused[agent] = cmp.Or(p.Reason, "its provider asked to wait")
 			continue
 		}
 		prefix, name, _ := strings.Cut(key, "-")

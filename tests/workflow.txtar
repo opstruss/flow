@@ -1,0 +1,376 @@
+# Workflows of a workspace, and what cuts a stage off, in a daemon of
+# OpsTruss, against the fake services and a fake Orca: a loop over the tasks,
+# workflows that are not right, an Orca that does not run, a provider that
+# asks to wait, the limit of tokens, and a worker that is gone.
+
+[!linux] skip
+
+chmod 0755 bin/opstruss
+chmod 0755 bin/stage-of
+chmod 0755 fakes/orca
+chmod 0755 fakes/runner-wait
+chmod 0755 services/orca/agent
+env PATH=$WORK/bin:$WORK/fakes:$PATH
+env HOME=$WORK/home
+env LINEAR_API_KEY=lin_api_fake GH_AUTHOR_TOKEN=ghp_author GH_REVIEWER_TOKEN=ghp_reviewer FLOW_HOOK_SECRET=hook-secret-value
+env ORCA=$WORK/services/orca
+
+mkdir catalog home
+exec cp -R $FLOW/opstruss.catalog.yaml $FLOW/components $FLOW/plugins catalog
+exec cp -R fake/. catalog/plugins
+exec sed -i 's/^    run: .*, runner, wait\]$/    run: [runner-wait]/' catalog/plugins/runner/opstruss.plugin.yaml
+exec sh -c 'opstruss-flow init ws --team ENG --repo app=https://github.com/acme/app.git --listen 127.0.0.1:$(fake-services port) --dev catalog'
+cd ws
+exec sed -i -e 's/^    # check: .*/    check: [sh, -c, "echo checked in slot $OPSTRUSS_FLOW_SLOT"]/' -e 's/^  chore: .*/  chore: {prefix: chore, workflows: {dev: dev-loop}}/' -e 's/^  docs: .*/  docs: {prefix: docs, workflows: {dev: dev-none}}/' -e 's/^  bug: .*/  bug: {prefix: fix, workflows: {dev: dev-twice}}/' opstruss-flow.yaml
+exec sed -i -e 's/every: 30s/every: 1h/' -e '/^        always:/e cat ../blocks' opstruss.yaml
+cd ..
+exec fake-services init services ws/opstruss-flow.yaml
+exec fake-services serve services &services&
+exec sh -c 'until [ -s services/proxy ]; do sleep 0.05; done'
+cd ws
+exec opstruss validate
+exec fake-services guard . &guard&
+exec opstruss up -d --yes
+
+# ENG-1: an agent implements, and others go on while tasks are left and the
+# last one did some of them; then come the checks.
+exec fake-services issue ../services ENG-1 state=ready_to_dev '+flow:run' '+type:chore'
+exec stage-of
+stdout 'checked in slot 1'
+exec fake-services orca-show $ORCA
+stdout 'ENG-1 dev: implement: started, succeeded, released'
+stdout 'ENG-1 dev: converge-1: started, succeeded, released'
+stdout 'ENG-1 dev: converge-2: started, succeeded, released'
+! stdout 'converge-3'
+exec opstruss state pull _kv/step-eng-1-dev-1-converge-1
+stdout '"left_after": 1,'
+stdout '"left_before": 2,'
+grep 'Do as the loop says' seen/ENG-1.dev.converge-1.prompt
+exec fake-services show ../services ENG-1
+stdout 'the stage dev writes code, which this version does not publish yet'
+
+# ENG-2: two steps with one id.
+exec fake-services issue ../services ENG-2 state=ready_to_dev '+flow:run' '+type:bug'
+exec stage-of
+exec fake-services show ../services ENG-2
+stdout 'the step implement: it is done in this run already: each step of a workflow has an id of its own'
+
+# ENG-3: run-stage has no block for the workflow of the type.
+exec fake-services issue ../services ENG-3 state=ready_to_dev '+flow:run' '+type:docs'
+exec stage-of
+exec fake-services show ../services ENG-3
+stdout 'the workflow dev-none ran no step: run-stage in opstruss.yaml has no block for it'
+
+# ENG-4: Orca does not run. The stage waits, and goes on once it does, which
+# is no resume that counts.
+exec fake-services orca-app $ORCA down
+exec fake-services issue ../services ENG-4 '+flow:run'
+exec stage-of
+stdout 'ENG-4 goes on by itself: orca .*: runtime_unavailable: Orca is not running'
+exec fake-services show ../services ENG-4
+stdout '^labels flow:run$'
+stdout 'OpsTruss Flow\*\*: waits until \d\d:\d\d UTC: orca .* Orca is not running'
+exec opstruss state pull _kv/claim-eng-4
+stdout '"free": true'
+exec opstruss tick -d
+stdout 'ENG-4: hold plan: the agent claude waits: orca .*: Orca is not running'
+exec fake-services orca-app $ORCA up
+exec opstruss state rm _kv/paused-claude --force
+exec stage-of
+stdout 'ENG-4: resume plan, attempt 1, claude opus high: orca .* Orca is not running'
+exec fake-services show ../services ENG-4
+stdout '^state plan_review$'
+exec fake-services issue ../services ENG-4 '-flow:run'
+
+# ENG-5: the provider asks to wait, and the same worker goes on after that.
+cp limited.txt ../home/limited
+exec fake-services issue ../services ENG-5 '+flow:run'
+exec stage-of
+stdout 'ENG-5 goes on by itself: the provider of the agent asked to wait: the five hours are used up'
+rm ../home/limited
+exec opstruss tick -d
+stdout 'ENG-5: hold plan: the agent claude waits: the provider of the agent asked to wait'
+exec opstruss state pull _kv/claim-eng-5
+stdout '"worker": "ctx_'
+exec opstruss state rm _kv/paused-claude --force
+exec stage-of
+stdout 'ENG-5: resume plan, attempt 1, claude opus high: the provider'
+grep 'The provider of your agent takes requests again' seen/ENG-5.plan.specify.follow-up
+exec fake-services orca-show $ORCA
+stdout 'ENG-5 plan: specify: follow-up of dispatch:ctx_.*, succeeded, released$'
+exec fake-services show ../services ENG-5
+stdout '^state plan_review$'
+exec fake-services issue ../services ENG-5 '-flow:run'
+
+# ENG-6: the tokens of the issue are used up after its first step. A person
+# who sets run again gives it as many once more.
+exec sed -i 's/^  issue_tokens: .*/  issue_tokens: 1k/' opstruss-flow.yaml
+exec fake-services issue ../services ENG-6 '+flow:run'
+exec stage-of
+exec fake-services show ../services ENG-6
+stdout 'the step plan: the issue used 2k tokens, and limits.issue_tokens is 1k'
+stdout '^- Tokens: plan 2k, and 100 read from caches$'
+exec fake-services issue ../services ENG-6 '+flow:run'
+exec stage-of
+stdout 'the step specify has nothing to do: it is done'
+exec fake-services show ../services ENG-6
+stdout '^state plan_review$'
+exec fake-services issue ../services ENG-6 '-flow:run'
+exec sed -i 's/^  issue_tokens: .*/  issue_tokens: 20M/' opstruss-flow.yaml
+
+# ENG-7: the worker that asked is closed in Orca, and another one goes on.
+# The answer is for a stage that has no state to work in.
+exec fake-services issue ../services ENG-7 state=plan_review '+flow:run'
+exec stage-of
+exec fake-services show ../services ENG-7
+stdout 'the stage plan_review needs an answer: Is it safe\?'
+exec sh -c 'fake-services orca-worker $ORCA $(cat seen/ENG-7.plan_review.review.workers) close'
+exec fake-services issue ../services ENG-7 'comment=It is.' '+flow:run'
+exec stage-of
+stdout 'ENG-7: continue plan_review, attempt 1'
+stdout 'takes no follow-up: .*; starting another worker'
+grep '^It is\.$' seen/ENG-7.plan_review.review.answers.md
+grep '^Is it safe\?$' seen/ENG-7.plan_review.review.earlier.md
+exec fake-services show ../services ENG-7
+stdout '^state ready_to_dev$'
+exec fake-services issue ../services ENG-7 '-flow:run'
+
+# ENG-8: a person does not answer, but sends the issue back to the start:
+# the worker that asked is let go.
+exec fake-services issue ../services ENG-8 '+flow:run'
+exec stage-of
+exec fake-services issue ../services ENG-8 state=todo '+flow:run'
+exec opstruss tick -d
+stdout 'ENG-8: reinstall'
+exec fake-services orca-show $ORCA
+stdout 'ENG-8 plan: specify: started, succeeded, released$'
+
+kill -INT guard
+wait guard
+stdout 'stopped the daemon'
+
+-- blocks --
+          - if: inputs.workflow == 'dev-loop'
+            task: dev-loop
+            with: {issue: "${{ inputs.issue }}"}
+          - if: inputs.workflow == 'dev-twice'
+            task: dev-twice
+            with: {issue: "${{ inputs.issue }}"}
+-- ws/workflows/dev-loop.yaml --
+tasks:
+  dev-loop:
+    internal: true
+    concurrency: {group: "${{ inputs.issue.lowerAscii() }}"}
+    inputs:
+      issue: {type: string, required: true}
+    steps:
+      - task: step
+        units: [flow]
+        with: {issue: "${{ inputs.issue }}", id: implement, skill: speckit-implement}
+      - task: dev-loop-round    # one after the other, three rounds at most
+        for_each: ["1", "2", "3"]
+        with: {issue: "${{ inputs.issue }}", round: "${{ each.key }}"}
+      - task: check
+        units: [flow]
+        with: {issue: "${{ inputs.issue }}"}
+  dev-loop-round:
+    internal: true
+    inputs:
+      issue: {type: string, required: true}
+      round: {type: string, required: true}
+    steps:
+      - id: left
+        task: tasks-left
+        units: [flow]
+        with: {issue: "${{ inputs.issue }}"}
+      - if: steps.left.units['flow'].outputs.left > 0 && steps.left.units['flow'].outputs.progress
+        task: step
+        units: [flow]
+        with: {issue: "${{ inputs.issue }}", id: "converge-${{ inputs.round }}", skill: speckit-implement, instructions: Do as the loop says.}
+  dev-twice:
+    internal: true
+    concurrency: {group: "${{ inputs.issue.lowerAscii() }}"}
+    inputs:
+      issue: {type: string, required: true}
+    steps:
+      - task: step
+        units: [flow]
+        with: {issue: "${{ inputs.issue }}", id: implement, prompt: implement}
+      - task: step
+        units: [flow]
+        with: {issue: "${{ inputs.issue }}", id: implement, prompt: chore}
+  dev-none:
+    steps:
+      - run: ["true"]
+-- ws/limited.txt --
+-- ws/specs/ENG-1/spec.md --
+# Spec
+-- ws/specs/ENG-1/plan.md --
+# Plan
+-- ws/specs/ENG-1/tasks.md --
+- [ ] T001 a
+- [ ] T002 b
+- [ ] T003 c
+-- ws/specs/ENG-2/spec.md --
+# Spec
+-- ws/specs/ENG-2/plan.md --
+# Plan
+-- ws/specs/ENG-2/tasks.md --
+- [ ] T001 a
+-- ws/specs/ENG-3/spec.md --
+# Spec
+-- ws/specs/ENG-3/plan.md --
+# Plan
+-- ws/specs/ENG-3/tasks.md --
+- [ ] T001 a
+-- ws/specs/ENG-7/spec.md --
+# Spec
+-- ws/specs/ENG-7/plan.md --
+# Plan
+-- ws/.claude/skills/speckit-specify/SKILL.md --
+specify
+-- ws/.claude/skills/speckit-plan/SKILL.md --
+plan
+-- ws/.claude/skills/speckit-tasks/SKILL.md --
+tasks
+-- ws/.claude/skills/speckit-implement/SKILL.md --
+implement
+-- bin/opstruss --
+#!/bin/sh
+PATH=${PATH#*:}
+HTTPS_PROXY=$(cat "$WORK/services/proxy") || exit
+https_proxy=$HTTPS_PROXY
+SSL_CERT_FILE=$WORK/services/ca.pem
+export PATH HTTPS_PROXY https_proxy SSL_CERT_FILE
+exec opstruss "$@"
+-- bin/stage-of --
+#!/bin/sh
+# One tick, and the run of the stage that it starts.
+opstruss tick -d || exit
+while opstruss runs --limit 0 --json | grep -q '"status": "running"'; do sleep 0.1; done
+opstruss logs run-stage
+-- fakes/orca --
+#!/bin/sh
+exec fake-services orca "$HOME/../services/orca" "$@"
+-- fakes/runner-wait --
+#!/bin/sh
+# The task wait of the runner, whose provider asks to wait while the file
+# limited is there.
+version=$(opstruss-flow version | sed -n 's/^opstruss-flow //p')
+[ -e "$HOME/limited" ] || exec opstruss-flow plugin --catalog "$version" runner wait
+printf '{"status": "rate_limited", "summary": "the five hours are used up", "denied": [], "reset_at": ""}' > "$OPSTRUSS_OUTPUT"
+-- services/orca/agent --
+#!/bin/sh
+# Plays the agent of a step: agent/<issue>.<stage>.<step>, or the one of the
+# step for issues that have none. What the agent sees first is kept in seen.
+work=$HOME/..
+issue=${1%% *}
+step=${1#* }
+stage=${step%%:*}
+step=${step#*: }
+docs=specs/$issue
+seen=$work/ws/seen/$issue.$stage.$step
+mkdir -p "$work/ws/seen"
+find . -type f | sort > "$seen.files"
+for f in "$docs"/*.md; do cp "$f" "$seen.$(basename "$f")"; done
+cp AGENTS.md "$seen.agents"
+cp "$2" "$seen.prompt"
+printf '%s\n' "$ORCA_FOLLOW_UP" > "$seen.follow-up"
+echo "$ORCA_WORKER" >> "$seen.workers"
+hold() { while [ -e "$work/ws/hold" ]; do sleep 0.1; done; }
+orca_worker() { fake-services orca-worker "$ORCA_DIR" "$ORCA_WORKER" "$@"; }
+result() { printf "$@" > "$docs/result.json"; }
+script=$work/agent/$issue.$stage.$step
+[ -e "$script" ] || script=$work/agent/$stage.$step
+. "$script"
+-- agent/plan.specify --
+printf '# Spec of %s\n' "$issue" > $docs/spec.md
+-- agent/plan.plan --
+printf '# Plan of %s\n' "$issue" > $docs/plan.md
+-- agent/plan.tasks --
+printf '# Tasks\n\n- [ ] T001 Do it\n' > $docs/tasks.md
+result '{"verdict": "pass", "summary": "planned", "issue_type": "feature", "scope": ["app"]}'
+-- agent/dev.implement --
+printf 'code\n' > ../../repos/app/new.txt
+sed -i '0,/\[ \]/s//[X]/' $docs/tasks.md
+result '{"verdict": "pass", "summary": "Done.", "change": {"slug": "x", "repos": {"app": {"subject": "do x"}}}}'
+-- agent/dev.converge-1 --
+sed -i '0,/\[ \]/s//[X]/' $docs/tasks.md
+result '{"verdict": "pass", "summary": "Done.", "change": {"slug": "x", "repos": {"app": {"subject": "do x"}}}}'
+-- agent/dev.converge-2 --
+result '{"verdict": "pass", "summary": "Nothing done.", "change": {"slug": "x", "repos": {"app": {"subject": "do x"}}}}'
+-- agent/ENG-5.plan.specify --
+[ -n "$ORCA_FOLLOW_UP" ] || exec sleep 60
+printf '# Spec\n' > $docs/spec.md
+-- agent/ENG-6.plan.specify --
+orca_worker tokens opus 1990 0
+printf '# Spec\n' > $docs/spec.md
+-- agent/ENG-7.plan_review.review --
+if [ -e $docs/answers.md ]; then
+  result '{"verdict": "pass", "summary": "Fine."}'
+else
+  result '{"verdict": "needs_input", "summary": "Is it safe?"}'
+fi
+-- agent/ENG-8.plan.specify --
+result '{"verdict": "needs_input", "summary": "Which one?"}'
+-- fake/tracker/opstruss.plugin.yaml --
+name: tracker
+description: The unit tracker, as the fake services play it
+opstruss: "1.0"
+inputs:
+  config: {type: object, required: true}
+  credentials: {type: object, sensitive: true, default: {}}
+outputs:
+  digest: {type: string}
+  team: {type: string}
+  states: {type: object}
+  groups: {type: object}
+  labels: {type: object}
+  teams: {type: array, items: {type: string}}
+tasks:
+  up:
+    run: [fake-services, up, tracker]
+-- fake/repo/opstruss.plugin.yaml --
+name: repo
+description: The unit repo, as the fake services play it
+opstruss: "1.0"
+inputs:
+  name: {type: string, required: true}
+  config: {type: object, required: true}
+  root: {type: string, required: true}
+  credentials: {type: object, sensitive: true, default: {}}
+outputs:
+  digest: {type: string}
+  path: {type: string}
+  default_branch: {type: string}
+  visibility: {type: string}
+tasks:
+  up:
+    run: [fake-services, up, repo]
+-- fake/identity/opstruss.plugin.yaml --
+name: identity
+description: The unit identity, as the fake services play it
+opstruss: "1.0"
+inputs:
+  name: {type: string, required: true}
+  config: {type: object, required: true}
+  credentials: {type: object, sensitive: true, default: {}}
+outputs:
+  digest: {type: string}
+  login: {type: string}
+tasks:
+  up:
+    run: [fake-services, up, identity]
+-- fake/skill/opstruss.plugin.yaml --
+name: skill
+description: The unit skill, as the fake services play it
+opstruss: "1.0"
+inputs:
+  config: {type: object, required: true}
+  root: {type: string, required: true}
+outputs:
+  digest: {type: string}
+  version: {type: string}
+tasks:
+  up:
+    run: [fake-services, up, skill]

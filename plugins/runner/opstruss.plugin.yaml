@@ -7,34 +7,61 @@ tasks:
     description: 'Gives the terminal that is the identity of the workspace in Orca: the one of handle while it lives, or a new one'
     inputs:
       handle: {type: string, default: '', description: 'The handle that kv holds, or nothing'}
+      issue: {type: string, default: '', description: 'The issue that needs it, which is told why there is none'}
       config: {type: object, required: true, description: 'opstruss-flow.yaml, as fromYAML reads it'}
       root: {type: string, required: true, description: 'The directory of the workspace'}
     outputs:
       handle: {type: string}
     run: [opstruss-flow, plugin, --catalog, 0.0.1-dev, runner, coordinator]
-  run:
-    description: Runs one step with a worker, or goes on with the worker of its request, and waits for its report
+  start:
+    description: Starts the worker of a step, or gives the one that its request started
     inputs:
       coordinator: {type: string, required: true, description: 'The handle of the coordinator'}
       orca_run: {type: string, default: '', description: 'The Orca Run of the issue; one is made with run_request without it'}
-      run_request: {type: string, required: true, description: 'The id that makes the Orca Run of the issue'}
-      issue: {type: string, required: true, description: 'The key of the issue'}
+      run_request: {type: string, required: true, description: 'The id that makes the Orca Run of the issue, written down before the call'}
+      issue: {type: string, required: true, description: 'The key of the issue, as ENG-12'}
       title: {type: string, required: true, description: 'The name of the step in Orca'}
       folder: {type: string, required: true, description: 'The folder of the role'}
       prompt: {type: string, required: true, description: 'The file of the prompt'}
-      agent: {type: object, required: true, description: 'kind, model, effort, and env of the agent'}
+      settings: {type: object, required: true, description: 'agent, kind, model, and effort, as the claim holds them'}
       request: {type: string, required: true, description: 'The id of the start, written down before the call'}
-      follow_up: {type: object, description: 'worker, subject, and body of an answer to a worker kept open'}
-      deny_reason: {type: string, default: '', description: 'What a worker is told when a prompt for permission is refused'}
+      follow_up: {type: object, description: 'worker, subject, and body of a message to a worker kept open'}
       config: {type: object, required: true, description: 'opstruss-flow.yaml, as fromYAML reads it'}
+      root: {type: string, required: true, description: 'The directory of the workspace'}
+      credentials: {type: object, sensitive: true, default: {}, description: 'The value of each secret that opstruss-flow.yaml names'}
     outputs:
-      status: {type: string}
-      worker: {type: string}
-      summary: {type: string}
-      usage: {type: object}
-      denied: {type: array, items: {type: string}}
-      orca_run: {type: string}
-    run: [opstruss-flow, plugin, --catalog, 0.0.1-dev, runner, run]
+      worker: {type: string, description: 'The id of the worker'}
+      orca_run: {type: string, description: 'The Orca Run of the issue'}
+    run: [opstruss-flow, plugin, --catalog, 0.0.1-dev, runner, start]
+  wait:
+    description: Waits until the worker of a step ends, or limits.step_timeout passes, and stops it on a cancel
+    timeout: 24h
+    inputs:
+      coordinator: {type: string, required: true, description: 'The handle of the coordinator'}
+      orca_run: {type: string, required: true, description: 'The Orca Run of the issue'}
+      worker: {type: string, required: true, description: 'The id of the worker'}
+      issue: {type: string, required: true, description: 'The key of the issue, as ENG-12'}
+      folder: {type: string, required: true, description: 'The folder of the role'}
+      config: {type: object, required: true, description: 'opstruss-flow.yaml, as fromYAML reads it'}
+      root: {type: string, required: true, description: 'The directory of the workspace'}
+    outputs:
+      status: {type: string, description: 'done, failed, waiting, interrupted, or rate_limited'}
+      summary: {type: string, description: 'The report of the worker, or why there is none'}
+      denied: {type: array, items: {type: string}, description: 'The prompts for permission that were refused'}
+      reset_at: {type: string, description: 'Until when the provider of the agent refuses, if that is known'}
+    run: [opstruss-flow, plugin, --catalog, 0.0.1-dev, runner, wait]
+  end:
+    description: Takes away what the agent had in the folder for the time of the step, and counts the tokens that it used
+    inputs:
+      issue: {type: string, required: true, description: 'The key of the issue, as ENG-12'}
+      folder: {type: string, required: true, description: 'The folder of the role'}
+      settings: {type: object, required: true, description: 'agent, kind, model, and effort, as the claim holds them'}
+      since: {type: string, required: true, description: 'When the step started'}
+      config: {type: object, required: true, description: 'opstruss-flow.yaml, as fromYAML reads it'}
+      root: {type: string, required: true, description: 'The directory of the workspace'}
+    outputs:
+      usage: {type: object, description: 'The tokens by model'}
+    run: [opstruss-flow, plugin, --catalog, 0.0.1-dev, runner, end]
   stop:
     description: Stops a worker that still runs
     inputs:

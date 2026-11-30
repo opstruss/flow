@@ -14,6 +14,7 @@ import (
 	"github.com/opstruss/flow/internal/config"
 	"github.com/opstruss/flow/internal/core"
 	"github.com/opstruss/flow/internal/git"
+	"github.com/opstruss/flow/internal/runner"
 	"github.com/opstruss/flow/internal/tracker/linear/lineartest"
 	"github.com/opstruss/flow/internal/workspace"
 )
@@ -71,11 +72,12 @@ func (k *tick) worktrees() {
 func TestCoreBegin(t *testing.T) {
 	k, cl := newStage(t)
 	var out struct {
-		From   string            `json:"from"`
-		To     string            `json:"to"`
-		Record core.Record       `json:"record"`
-		Before jsontext.Value    `json:"before"`
-		Facts  map[string]string `json:"facts"`
+		From    string            `json:"from"`
+		To      string            `json:"to"`
+		Record  core.Record       `json:"record"`
+		Before  jsontext.Value    `json:"before"`
+		Working bool              `json:"working"`
+		Facts   map[string]string `json:"facts"`
 	}
 	in := func() map[string]any {
 		return map[string]any{"issue": "ENG-1", "stage": cl.Stage, "workflow": "builtin", "claim": cl}
@@ -99,6 +101,14 @@ func TestCoreBegin(t *testing.T) {
 	if out.To != "" || out.Record.Attempts["plan"] != 2 || out.Record.Attempts["dev"] != 1 || out.Record.Resumes["plan"] != 1 ||
 		out.Record.Rounds["review"] != 1 || out.Record.Blockers != nil || out.Facts["stage"] != "plan, attempt 2" || !strings.Contains(string(out.Before), "ENG-7") {
 		t.Errorf("got %+v", out)
+	}
+	// A worker may be there still, of this attempt.
+	for attempt, want := range map[int]bool{1: false, 2: true} {
+		step := core.Step{V: 1, Issue: "ENG-1", Stage: "plan", Attempt: attempt, ID: "tasks", Status: core.StepRunning}
+		extra["steps"] = map[string]any{step.Key(): step}
+		if log, code := k.task("begin", extra, &out); code != 0 || out.Working != want {
+			t.Errorf("attempt %d: working %v, exit %d: %s", attempt, out.Working, code, log)
+		}
 	}
 	// A stage without a working state stays where it is.
 	cl.Stage, cl.State = "plan_review", "plan_review"
@@ -142,6 +152,32 @@ func TestCoreGit(t *testing.T) {
 		if got := httpsURL(url); got != want {
 			t.Errorf("%s: %s", url, got)
 		}
+	}
+}
+
+// TestCoreFolderOfWorker leaves the folder of a role alone while a worker
+// may be in it.
+func TestCoreFolderOfWorker(t *testing.T) {
+	k, cl := newStage(t)
+	k.worktrees()
+	issue := filepath.Join(k.dirs().RoleDir("ENG-1", "planner"), "specs", "ENG-1", "issue.md")
+	for status, want := range map[core.StepStatus]bool{core.StepRunning: false, core.StepWaiting: false, core.StepAsked: true, core.StepDone: true} {
+		if err := os.RemoveAll(filepath.Dir(issue)); err != nil {
+			t.Fatal(err)
+		}
+		step := core.Step{V: 1, Issue: "ENG-1", Stage: "plan", Attempt: 1, ID: "tasks", Status: status}
+		log, code := k.task("folder", map[string]any{"issue": "ENG-1", "stage": "plan", "claim": cl, "steps": map[string]any{step.Key(): step}}, nil)
+		if code != 0 {
+			t.Fatalf("exit %d: %s", code, log)
+		}
+		if _, err := os.Stat(issue); (err == nil) != want || strings.Contains(log, "a worker may be at the step tasks") == want {
+			t.Errorf("%s: %v: %s", status, err, log)
+		}
+	}
+	// One of another attempt is over.
+	step := core.Step{V: 1, Issue: "ENG-1", Stage: "plan", Attempt: 2, ID: "tasks", Status: core.StepRunning}
+	if log, code := k.task("folder", map[string]any{"issue": "ENG-1", "stage": "plan", "claim": cl, "steps": map[string]any{step.Key(): step}}, nil); code != 0 || strings.Contains(log, "a worker") {
+		t.Errorf("exit %d: %s", code, log)
 	}
 }
 
@@ -252,7 +288,33 @@ func TestCoreFinish(t *testing.T) {
 		t.Errorf("%+v: %s", out, log)
 	}
 	k.linear.Edit(func(d *lineartest.Data) { d.Issue("ENG-1").State = "state-planning" })
+	if out, _ := finish("success"); out.End != endStop || out.Stopped.Reason != "the workflow builtin ran no step: run-stage in opstruss.yaml has no block for it" {
+		t.Errorf("%+v", out)
+	}
+	if err := os.WriteFile(filepath.Join(k.dirs().OwnDir("ENG-1"), "ran"), []byte(stageRun), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if out, _ := finish("success"); out.End != endStop || out.Stopped.Reason != "the stage plan ended without specs/ENG-1/result.json" {
+		t.Errorf("%+v", out)
+	}
+	// What a step kept of its end says what becomes of the stage.
+	cl.Worker = "ctx_1"
+	for kind, want := range map[string]string{core.EndCut: endLeave, core.EndPaused: endLeave, core.EndWaiting: endStop, "": endStop} {
+		if err := writeEnding(k.dirs(), "ENG-1", ending{Run: stageRun, Task: "the step tasks", Reason: "why", Kind: kind}); err != nil {
+			t.Fatal(err)
+		}
+		out, log := finish("failure")
+		waits := kind == core.EndWaiting
+		if out.End != want || out.Keep != waits || want == endStop && (out.Stopped.Reason != "the step tasks: why" || (out.Stopped.Worker == "ctx_1") != waits) ||
+			want == endLeave && !strings.Contains(log, "ENG-1 goes on by itself: why") {
+			t.Errorf("%q: %+v: %s", kind, out, log)
+		}
+	}
+	// Not what another run kept.
+	if err := writeEnding(k.dirs(), "ENG-1", ending{Run: "other", Reason: "why", Kind: core.EndCut}); err != nil {
+		t.Fatal(err)
+	}
+	if out, _ := finish("failure"); out.End != endStop || !strings.Contains(out.Stopped.Reason, "a step of the workflow builtin failed") {
 		t.Errorf("%+v", out)
 	}
 	write("result.json", `{"verdict":"pass","sumary":"x"}`)
@@ -277,7 +339,11 @@ func TestCoreFinish(t *testing.T) {
 		t.Errorf("%s, %v", b, err)
 	}
 	write("result.json", `{"verdict":"needs_input","summary":"Which?"}`)
-	if out, _ := finish("success"); out.End != endStop || !out.Keep || out.Stopped.Reason != "the stage plan needs an answer: Which?" {
+	k.in["steps"] = map[string]any{"step-eng-1-plan-1-tasks": core.Step{V: 1, Issue: "ENG-1", Stage: "plan", Attempt: 1, ID: "tasks",
+		Work: []core.StepWork{{Usage: runner.Usage{"opus": {Input: 1000, Output: 500}}}}}}
+	write("spec.md", "# Half a spec\n")
+	if out, _ := finish("success"); out.End != endStop || !out.Keep || out.Stopped.Reason != "the stage plan needs an answer: Which?" ||
+		out.Stopped.Worker != "ctx_1" || out.Stopped.Tokens != "plan 1.5k" || out.Facts["tokens"] != "plan 1.5k" {
 		t.Errorf("%+v", out)
 	}
 	// What the role may not change stops the issue, and nothing is taken.
@@ -305,6 +371,10 @@ func TestCoreFinish(t *testing.T) {
 	prepare()
 	write("result.json", `{"verdict":"pass","summary":"x"}`)
 	if out, _ := finish("success"); out.End != endStop || !strings.Contains(out.Stopped.Reason, "which this version does not publish yet") {
+		t.Errorf("%+v", out)
+	}
+	write("result.json", `{"verdict":"needs_input","summary":"Which?"}`)
+	if out, _ := finish("success"); out.End != endStop || !out.Keep || out.Stopped.Reason != "the stage dev needs an answer: Which?" {
 		t.Errorf("%+v", out)
 	}
 }

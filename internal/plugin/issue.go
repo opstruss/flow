@@ -62,7 +62,7 @@ func coreStop(c *Call) error {
 	if mark.Issue != t.issue || mark.At.IsZero() {
 		return errors.New("the input stopped is not the mark of the issue")
 	}
-	body, err := template.Message(t.root, "stop", map[string]string{"stage": mark.Stage, "reason": mark.Reason, "label": t.label, "run": mark.Run})
+	body, err := template.Message(t.root, "stop", map[string]string{"stage": mark.Stage, "reason": mark.Reason, "label": t.label, "tokens": mark.Tokens, "run": mark.Run})
 	if err != nil {
 		return err
 	}

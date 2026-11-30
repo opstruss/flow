@@ -200,6 +200,24 @@ func (g Git) State(ctx context.Context) (State, error) {
 	return State{Head: strings.TrimSpace(head), Status: status}, err
 }
 
+// Changed reports whether a worktree holds what the base does not have:
+// commits, or changes that are in none.
+func (g Git) Changed(ctx context.Context, base string) (bool, error) {
+	st, err := g.State(ctx)
+	if err != nil || st.Status != "" {
+		return err == nil, err
+	}
+	n, err := g.Run(ctx, "rev-list", "--count", "refs/remotes/origin/"+base+"..HEAD")
+	return strings.TrimSpace(n) != "0", err
+}
+
+// OnBranch reports whether a branch, of the remote or of the clone, has a
+// commit.
+func (g Git) OnBranch(ctx context.Context, commit string) (bool, error) {
+	out, err := g.Run(ctx, "for-each-ref", "--count=1", "--contains", commit, "refs/remotes", "refs/heads")
+	return strings.TrimSpace(out) != "", err
+}
+
 // Refs are the refs of a clone with their commits, without those of the
 // remote.
 func (g Git) Refs(ctx context.Context) (map[string]string, error) {
