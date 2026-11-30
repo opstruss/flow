@@ -88,8 +88,8 @@ func TestConfigError(t *testing.T) {
 
 func TestNotBuilt(t *testing.T) {
 	inputs(t, nil)
-	code, out := call("--catalog", version.Version, "core", "begin")
-	if code != 1 || !strings.Contains(out, "core.begin is not built in opstruss-flow") {
+	code, out := call("--catalog", version.Version, "core", "builtin")
+	if code != 1 || !strings.Contains(out, "core.builtin is not built in opstruss-flow") {
 		t.Errorf("%d %q", code, out)
 	}
 }

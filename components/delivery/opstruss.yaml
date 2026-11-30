@@ -81,10 +81,10 @@ tasks:
           config: ${{ inputs.config }}
           root: ${{ inputs.root }}
           credentials: ${{ inputs.credentials }}
-          applied: >-
-            ${{ {'tracker': units.tracker.outputs, 'skill': units.skill.outputs,
-            'repos': units.repo.transformMap(k, v, v.outputs),
-            'identities': units.identity.transformMap(k, v, v.outputs)} }}
+          tracker: ${{ units.tracker.outputs }}
+          repos: ${{ units.repo.transformMap(k, v, v.outputs) }}
+          identities: ${{ units.identity.transformMap(k, v, v.outputs) }}
+          skill: ${{ units.skill.outputs }}
           claims: ${{ kv('claim-*') }}
           records: ${{ kv('issue-*') }}
           stopped: ${{ kv('stopped-*') }}
@@ -108,6 +108,43 @@ tasks:
         for_each: ${{ steps.plan.outputs.reinstall }}
         continue_on_error: true
         with: {name: "${{ each.key }}", record: "${{ each.value.record }}", before: "${{ each.value.before }}", stopped: "${{ each.value.stopped }}"}
+      - name: stop
+        task: stop-issue
+        for_each: ${{ steps.plan.outputs.stop }}
+        continue_on_error: true
+        with:
+          issue: ${{ each.value.issue }}
+          stopped: ${{ each.value.stopped }}
+          before: ${{ each.value.before }}
+          claim: ${{ each.value.claim }}
+          worker: ${{ each.value.worker }}
+      - name: move
+        for_each: ${{ steps.plan.outputs.move }}
+        continue_on_error: true
+        core.move:
+          issue: ${{ each.value.issue }}
+          from: ${{ each.value.from }}
+          to: ${{ each.value.to }}
+          posts: ${{ each.value.posts }}
+          config: ${{ inputs.config }}
+          root: ${{ inputs.root }}
+          credentials: ${{ inputs.credentials }}
+          tracker: ${{ units.tracker.outputs }}
+      - name: block
+        task: block-issue
+        for_each: ${{ steps.plan.outputs.block }}
+        continue_on_error: true
+        with:
+          issue: ${{ each.value.issue }}
+          stage: ${{ each.value.stage }}
+          blockers: ${{ each.value.blockers }}
+          record: ${{ each.value.record }}
+          before: ${{ each.value.before }}
+      - name: forget
+        task: forget-issue
+        for_each: ${{ steps.plan.outputs.forget }}
+        continue_on_error: true
+        with: {name: "${{ each.key }}", record: "${{ each.value.record }}", stopped: "${{ each.value.stopped }}"}
       - name: start
         task: start-stage
         for_each: ${{ steps.plan.outputs.start }}
@@ -159,6 +196,87 @@ tasks:
         kv: {key: "issue-${{ inputs.name }}", value: "${{ inputs.record }}", expect: "${{ inputs.before }}"}
       - name: stopped
         kv: {key: "stopped-${{ inputs.name }}", value: null, expect: "${{ inputs.stopped }}"}
+  # The mark goes to kv before the issue is told, and says once it is, so
+  # a stop that is cut off goes on at the next tick.
+  stop-issue:
+    description: Stops an issue, tells it so, drops its claim, and lets its worker go
+    internal: true
+    concurrency: {group: "${{ inputs.issue.lowerAscii() }}"}
+    inputs:
+      issue: {type: string, required: true}
+      stopped: {type: object, required: true}
+      before: {type: object}
+      claim: {type: object}
+      worker: {type: string, default: ''}
+    steps:
+      - name: mark
+        kv: {key: "stopped-${{ inputs.issue.lowerAscii() }}", value: "${{ inputs.stopped }}", expect: "${{ inputs.before }}"}
+      - name: tell
+        core.stop:
+          issue: ${{ inputs.issue }}
+          stopped: ${{ inputs.stopped }}
+          config: ${{ inputs.config }}
+          root: ${{ inputs.root }}
+          credentials: ${{ inputs.credentials }}
+          tracker: ${{ units.tracker.outputs }}
+      - name: told
+        kv:
+          key: stopped-${{ inputs.issue.lowerAscii() }}
+          value: "${{ inputs.stopped.transformMap(k, v, k == 'told' ? true : v) }}"
+          expect: ${{ inputs.stopped }}
+      - name: claim
+        if: inputs.claim != null
+        kv: {key: "claim-${{ inputs.issue.lowerAscii() }}", value: null, expect: "${{ inputs.claim }}"}
+      - name: status
+        continue_on_error: true
+        core.tell:
+          issue: ${{ inputs.issue }}
+          facts: {state: stopped, stage: "${{ inputs.stopped.stage }}", run: "${{ inputs.stopped.run }}"}
+          config: ${{ inputs.config }}
+          root: ${{ inputs.root }}
+          credentials: ${{ inputs.credentials }}
+          tracker: ${{ units.tracker.outputs }}
+      - name: worker
+        if: inputs.worker != ''
+        runner.release:
+          worker: ${{ inputs.worker }}
+          config: ${{ inputs.config }}
+  block-issue:
+    description: Says in the status of an issue what blocks it
+    internal: true
+    concurrency: {group: "${{ inputs.issue.lowerAscii() }}"}
+    inputs:
+      issue: {type: string, required: true}
+      stage: {type: string, required: true}
+      blockers: {type: array, items: {type: string}, required: true}
+      record: {type: object, required: true}
+      before: {type: object}
+    steps:
+      - name: status
+        core.tell:
+          issue: ${{ inputs.issue }}
+          facts: {state: blocked, stage: "${{ inputs.stage }}", blockers: "${{ inputs.blockers }}"}
+          config: ${{ inputs.config }}
+          root: ${{ inputs.root }}
+          credentials: ${{ inputs.credentials }}
+          tracker: ${{ units.tracker.outputs }}
+      - name: record
+        kv: {key: "issue-${{ inputs.issue.lowerAscii() }}", value: "${{ inputs.record }}", expect: "${{ inputs.before }}"}
+  forget-issue:
+    description: Removes what kv keeps of an issue that is done
+    internal: true
+    concurrency: parallel
+    inputs:
+      name: {type: string, required: true}
+      record: {type: object}
+      stopped: {type: object}
+    steps:
+      - name: record
+        if: inputs.record != null
+        kv: {key: "issue-${{ inputs.name }}", value: null, expect: "${{ inputs.record }}"}
+      - name: stopped
+        if: inputs.stopped != null
+        kv: {key: "stopped-${{ inputs.name }}", value: null, expect: "${{ inputs.stopped }}"}
   start-stage:
     description: Writes the claim of a stage, and asks the daemon for its run
     internal: true
@@ -199,19 +317,87 @@ tasks:
           value: "${{ kv('claim-' + inputs.name).transformMap(k, v, k == 'run' ? steps.post.outputs.body.run : v) }}"
           expect: ${{ kv('claim-' + inputs.name) }}
   begin:
-    description: Takes the claim of a stage, makes the folders of the issue and its role, and moves the issue to the working state
+    description: Takes the claim of a stage, moves the issue to the working state, and makes its folders
     concurrency: {group: "${{ inputs.issue.lowerAscii() }}"}
     inputs:
       issue: {type: string, required: true}
       stage: {type: string, required: true}
       workflow: {type: string, default: builtin}
-    core.begin:
-      issue: ${{ inputs.issue }}
-      stage: ${{ inputs.stage }}
-      workflow: ${{ inputs.workflow }}
-      config: ${{ inputs.config }}
-      root: ${{ inputs.root }}
-      credentials: ${{ inputs.credentials }}
+    steps:
+      # The claim is for one run. Dispatch writes the run to it as well.
+      - name: claimed
+        assert:
+          that: "kv('claim-' + inputs.issue.lowerAscii()) != null && (kv('claim-' + inputs.issue.lowerAscii()).run == '' || kv('claim-' + inputs.issue.lowerAscii()).run == opstruss.run)"
+          msg: no claim of ${{ inputs.issue }} is for this run
+      - name: take
+        retry: {attempts: 5, delay: 200ms}
+        kv:
+          key: claim-${{ inputs.issue.lowerAscii() }}
+          value: "${{ kv('claim-' + inputs.issue.lowerAscii()).transformMap(k, v, k == 'run' ? opstruss.run : v) }}"
+          expect: ${{ kv('claim-' + inputs.issue.lowerAscii()) }}
+      - id: begin
+        core.begin:
+          issue: ${{ inputs.issue }}
+          stage: ${{ inputs.stage }}
+          workflow: ${{ inputs.workflow }}
+          claim: ${{ kv('claim-' + inputs.issue.lowerAscii()) }}
+          record: ${{ kv('issue-' + inputs.issue.lowerAscii()) }}
+          config: ${{ inputs.config }}
+          root: ${{ inputs.root }}
+      - name: record
+        kv: {key: "issue-${{ inputs.issue.lowerAscii() }}", value: "${{ steps.begin.outputs.record }}", expect: "${{ steps.begin.outputs.before }}"}
+      # Where the stage moves the issue goes to the claim before the move,
+      # so that dispatch does not take it for the move of a person.
+      - name: target
+        if: steps.begin.outputs.to != ''
+        retry: {attempts: 5, delay: 200ms}
+        kv:
+          key: claim-${{ inputs.issue.lowerAscii() }}
+          value: "${{ kv('claim-' + inputs.issue.lowerAscii()).transformMap(k, v, k == 'target' ? steps.begin.outputs.to : v) }}"
+          expect: ${{ kv('claim-' + inputs.issue.lowerAscii()) }}
+      - id: move
+        if: steps.begin.outputs.to != ''
+        core.move:
+          issue: ${{ inputs.issue }}
+          from: ${{ steps.begin.outputs.from }}
+          to: ${{ steps.begin.outputs.to }}
+          config: ${{ inputs.config }}
+          root: ${{ inputs.root }}
+          credentials: ${{ inputs.credentials }}
+          tracker: ${{ units.tracker.outputs }}
+      - name: moved
+        if: steps.begin.outputs.to != ''
+        assert: {that: steps.move.outputs.moved, msg: "a person moved ${{ inputs.issue }} meanwhile"}
+      - name: state
+        if: steps.begin.outputs.to != ''
+        retry: {attempts: 5, delay: 200ms}
+        kv:
+          key: claim-${{ inputs.issue.lowerAscii() }}
+          value: "${{ kv('claim-' + inputs.issue.lowerAscii()).transformMap(k, v, k == 'state' ? steps.begin.outputs.to : k == 'target' ? '' : v) }}"
+          expect: ${{ kv('claim-' + inputs.issue.lowerAscii()) }}
+      - name: status
+        continue_on_error: true
+        core.tell:
+          issue: ${{ inputs.issue }}
+          facts: ${{ steps.begin.outputs.facts }}
+          config: ${{ inputs.config }}
+          root: ${{ inputs.root }}
+          credentials: ${{ inputs.credentials }}
+          tracker: ${{ units.tracker.outputs }}
+      - name: worktrees
+        task: git
+        for_each: ${{ inputs.config.repos }}
+        with: {repo: "${{ each.key }}", op: worktree, issue: "${{ inputs.issue }}"}
+      - name: folder
+        core.folder:
+          issue: ${{ inputs.issue }}
+          stage: ${{ inputs.stage }}
+          claim: ${{ kv('claim-' + inputs.issue.lowerAscii()) }}
+          record: ${{ kv('issue-' + inputs.issue.lowerAscii()) }}
+          config: ${{ inputs.config }}
+          root: ${{ inputs.root }}
+          credentials: ${{ inputs.credentials }}
+          tracker: ${{ units.tracker.outputs }}
   builtin:
     description: Runs the built-in workflow of a stage
     concurrency: {group: "${{ inputs.issue.lowerAscii() }}"}
@@ -225,19 +411,100 @@ tasks:
       root: ${{ inputs.root }}
       credentials: ${{ inputs.credentials }}
   finish:
-    description: Checks what the stage left, publishes what may be published, runs its actions, and moves the issue
+    description: Checks what the stage left, and moves or stops its issue
     concurrency: {group: "${{ inputs.issue.lowerAscii() }}"}
     inputs:
       issue: {type: string, required: true}
       stage: {type: string, required: true}
       outcome: {type: string, required: true}
-    core.finish:
-      issue: ${{ inputs.issue }}
-      stage: ${{ inputs.stage }}
-      outcome: ${{ inputs.outcome }}
-      config: ${{ inputs.config }}
-      root: ${{ inputs.root }}
-      credentials: ${{ inputs.credentials }}
+    steps:
+      # A run that has no claim, or not any more, leaves the issue alone.
+      - id: claim
+        set: {mine: "${{ kv('claim-' + inputs.issue.lowerAscii()) != null && kv('claim-' + inputs.issue.lowerAscii()).run == opstruss.run }}"}
+      - id: finish
+        if: steps.claim.outputs.mine
+        core.finish:
+          issue: ${{ inputs.issue }}
+          stage: ${{ inputs.stage }}
+          outcome: ${{ inputs.outcome }}
+          claim: ${{ kv('claim-' + inputs.issue.lowerAscii()) }}
+          record: ${{ kv('issue-' + inputs.issue.lowerAscii()) }}
+          stopped: ${{ kv('stopped-' + inputs.issue.lowerAscii()) }}
+          config: ${{ inputs.config }}
+          root: ${{ inputs.root }}
+          credentials: ${{ inputs.credentials }}
+          tracker: ${{ units.tracker.outputs }}
+      - name: stop
+        if: steps.claim.outputs.mine && steps.finish.outputs.end == 'stop'
+        task: stop-issue
+        with:
+          issue: ${{ inputs.issue }}
+          stopped: ${{ steps.finish.outputs.stopped }}
+          before: ${{ steps.finish.outputs.mark }}
+          claim: ${{ kv('claim-' + inputs.issue.lowerAscii()) }}
+          worker: "${{ steps.finish.outputs.keep ? '' : kv('claim-' + inputs.issue.lowerAscii()).?worker.orValue('') }}"
+      - name: end
+        if: steps.claim.outputs.mine && steps.finish.outputs.end == 'move'
+        task: end-stage
+        with:
+          issue: ${{ inputs.issue }}
+          from: ${{ steps.finish.outputs.from }}
+          to: ${{ steps.finish.outputs.to }}
+          type: ${{ steps.finish.outputs.type }}
+          posts: ${{ steps.finish.outputs.posts }}
+          record: ${{ steps.finish.outputs.record }}
+          before: ${{ steps.finish.outputs.before }}
+          facts: ${{ steps.finish.outputs.facts }}
+          worker: "${{ kv('claim-' + inputs.issue.lowerAscii()).?worker.orValue('') }}"
+  end-stage:
+    description: Moves the issue of a stage that ended, and drops its claim
+    internal: true
+    concurrency: {group: "${{ inputs.issue.lowerAscii() }}"}
+    inputs:
+      issue: {type: string, required: true}
+      from: {type: string, required: true}
+      to: {type: string, required: true}
+      type: {type: string, default: ''}
+      posts: {type: array, items: {type: object}, default: []}
+      record: {type: object, required: true}
+      before: {type: object}
+      facts: {type: object, required: true}
+      worker: {type: string, default: ''}
+    steps:
+      - name: target
+        kv:
+          key: claim-${{ inputs.issue.lowerAscii() }}
+          value: "${{ kv('claim-' + inputs.issue.lowerAscii()).transformMap(k, v, k == 'target' ? inputs.to : v) }}"
+          expect: ${{ kv('claim-' + inputs.issue.lowerAscii()) }}
+      - name: record
+        kv: {key: "issue-${{ inputs.issue.lowerAscii() }}", value: "${{ inputs.record }}", expect: "${{ inputs.before }}"}
+      - name: move
+        core.move:
+          issue: ${{ inputs.issue }}
+          from: ${{ inputs.from }}
+          to: ${{ inputs.to }}
+          type: ${{ inputs.type }}
+          posts: ${{ inputs.posts }}
+          config: ${{ inputs.config }}
+          root: ${{ inputs.root }}
+          credentials: ${{ inputs.credentials }}
+          tracker: ${{ units.tracker.outputs }}
+      - name: claim
+        kv: {key: "claim-${{ inputs.issue.lowerAscii() }}", value: null, expect: "${{ kv('claim-' + inputs.issue.lowerAscii()) }}"}
+      - name: status
+        continue_on_error: true
+        core.tell:
+          issue: ${{ inputs.issue }}
+          facts: ${{ inputs.facts }}
+          config: ${{ inputs.config }}
+          root: ${{ inputs.root }}
+          credentials: ${{ inputs.credentials }}
+          tracker: ${{ units.tracker.outputs }}
+      - name: worker
+        if: inputs.worker != ''
+        runner.release:
+          worker: ${{ inputs.worker }}
+          config: ${{ inputs.config }}
   step:
     description: Runs one step of an agent, for a workflow of the workspace
     concurrency: {group: "${{ inputs.issue.lowerAscii() }}"}
@@ -294,11 +561,12 @@ tasks:
     inputs:
       repo: {type: string, required: true}
       op: {type: string, required: true}
-      issue: {type: string, default: ''}
+      issue: {type: string, required: true}
     core.git:
       repo: ${{ inputs.repo }}
       op: ${{ inputs.op }}
       issue: ${{ inputs.issue }}
+      default_branch: ${{ units.repo[inputs.repo].outputs.?default_branch.orValue('') }}
       config: ${{ inputs.config }}
       root: ${{ inputs.root }}
       credentials: ${{ inputs.credentials }}

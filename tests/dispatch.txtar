@@ -21,9 +21,11 @@ exec fake-services init services ws/opstruss-flow.yaml
 exec fake-services serve services &services&
 exec sh -c 'until [ -s services/proxy ]; do sleep 0.05; done'
 
-# The script runs the ticks, and holds a run while the file hold is there.
+# The script runs the ticks. The run of a stage does nothing of the stage,
+# so that its claim stays as dispatch wrote it, and lasts while the file hold
+# is there.
 cd ws
-exec sed -i -e 's/every: 30s/every: 1h/' -e 's/^      - id: stage$/      - run: [sh, -c, "while [ -e hold ]; do sleep 0.1; done"]\n      - id: stage/' opstruss.yaml
+exec sed -i -e 's/every: 30s/every: 1h/' -e '/^      - id: stage$/,$c\      - run: [sh, -c, "while [ -e hold ]; do sleep 0.1; done"]' opstruss.yaml
 exec opstruss validate
 
 # Stop the daemon also when the script fails.
@@ -44,9 +46,6 @@ stdout '"stage": "plan"'
 stdout '"state": "inbox"'
 stdout '"workflow": "builtin"'
 exec sh -c 'while opstruss runs --limit 0 --json | grep -q running; do sleep 0.1; done'
-exec opstruss logs run-stage
-stdout 'core.begin is not built'
-stdout 'finish: started'
 
 # The run ended without a word of its stage, which goes on.
 exec opstruss tick -d
@@ -99,20 +98,80 @@ exec sh -c 'opstruss runs cancel $(opstruss state pull _kv/claim-eng-5 | sed -n 
 exec opstruss tick -d
 stdout 'ENG-5: stop plan: the run 20.* of the stage plan was cancelled'
 rm hold
-exec fake-services issue ../services ENG-5 -flow:run
+! exec opstruss state pull _kv/claim-eng-5
+exec opstruss state pull _kv/stopped-eng-5
+stdout '"told": true'
+exec fake-services show ../services ENG-5
+stdout '^labels flow:stopped$'
+stdout '^comment, 0 edits:$'
+stdout 'stopped\*\* in the stage plan: the run 20.* was cancelled'
+stdout 'Set the label `flow:run` on this issue again'
+exec opstruss tick -d
+! stdout 'ENG-5'
+
+# A stop that was cut off goes on, with the same comment.
+exec opstruss cut-off
+exec opstruss tick -d
+stdout 'ENG-5: stop plan: the run 20'
+exec opstruss state pull _kv/stopped-eng-5
+stdout '"told": true'
+exec fake-services show ../services ENG-5
+stdout -count=2 '^comment'
+stdout -count=1 'OpsTruss Flow stopped\*\* in the stage plan'
+stdout 'OpsTruss Flow\*\*: stopped'
+
+# A person sets run on it again, and the stage starts over its counts.
+exec fake-services issue ../services ENG-5 +flow:run
+exec opstruss tick -d
+stdout 'ENG-5: reinstall'
+stdout 'ENG-5: claim plan, attempt 1'
+exec sh -c 'while opstruss runs --limit 0 --json | grep -q running; do sleep 0.1; done'
+exec fake-services issue ../services ENG-5 state=canceled -flow:run
 exec opstruss tick -d
 stdout 'ENG-5: release plan'
+
+# What kv keeps of an issue that is done goes.
+exec opstruss state pull _kv/issue-eng-5
+exec opstruss tick -d
+stdout 'ENG-5: cleanup'
+! exec opstruss state pull _kv/issue-eng-5
+exec opstruss tick -d
+! stdout 'ENG-5'
+
+# A stage that lacks documents sends its issue back, and says why.
+exec fake-services issue ../services ENG-6 state=ready_to_dev +flow:run
+exec opstruss tick -d
+stdout 'ENG-6: otherwise dev to inbox: specs/ENG-6/ lacks spec, plan, tasks'
+exec fake-services show ../services ENG-6
+stdout '^state inbox$'
+stdout 'OpsTruss Flow\*\*, dev: specs/ENG-6/ lacks spec, plan, tasks'
+exec fake-services issue ../services ENG-6 -flow:run
 
 # A person sets run again on an issue that stopped: its counts start over.
 exec opstruss stop-issue
 exec fake-services issue ../services ENG-3 blocked=ENG-1 +flow:run
 exec opstruss tick -d
 stdout 'ENG-3: reinstall'
-stdout 'ENG-3: blocked by ENG-1'
+stdout 'ENG-3: blocked plan by ENG-1'
 ! exec opstruss state pull _kv/stopped-eng-3
 exec opstruss state pull _kv/issue-eng-3
 stdout '"since": "2026-11-29T10:00:00Z"'
 ! stdout 'rounds'
+
+# The status of an issue says what blocks it, once.
+exec opstruss tick -d
+stdout 'block-issue: success'
+exec fake-services show ../services ENG-3
+stdout 'OpsTruss Flow\*\*: blocked'
+stdout '^- Blocked by: ENG-1$'
+exec opstruss tick -d
+stdout 'ENG-3: blocked plan by ENG-1'
+! stdout 'block-issue'
+exec fake-services issue ../services ENG-3 blocked=OPS-9:started
+exec opstruss tick -d
+exec fake-services show ../services ENG-3
+stdout '^comment, 1 edits:$'
+stdout '^- Blocked by: ENG-1, OPS-9$'
 
 # The quota of the tracker is used up: the next ticks wait.
 exec fake-services limit ../services 90
@@ -145,6 +204,9 @@ cmp stdout before
 exec opstruss claim-at-limit
 exec opstruss tick -d
 stdout 'ENG-1: stop plan: the run of the stage plan ended before the stage did, after 3 resumes'
+exec fake-services show ../services ENG-1
+stdout '^labels flow:stopped profile:deep$'
+! exec opstruss state pull _kv/claim-eng-1
 
 kill -INT guard
 wait guard
@@ -165,10 +227,15 @@ tasks:
     steps:
       - kv:
           key: stopped-eng-3
-          value: {v: 1, issue: ENG-3, reason: a test, at: "2026-11-29T10:00:00Z"}
+          value: {v: 1, issue: ENG-3, stage: review, reason: a test, run: r, at: "2026-11-29T10:00:00Z", told: true}
       - kv:
           key: issue-eng-3
           value: {v: 1, issue: ENG-3, stage: review, attempts: {review: 2}, rounds: {review: 5}}
+  cut-off:
+    steps:
+      - kv:
+          key: stopped-eng-5
+          value: "${{ kv('stopped-eng-5').transformMap(k, v, k == 'told' ? false : v) }}"
   claim-at-limit:
     steps:
       - kv:

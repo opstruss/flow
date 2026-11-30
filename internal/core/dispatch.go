@@ -76,6 +76,8 @@ type Input struct {
 	// applied; while there are any, nothing is claimed.
 	Stale []string
 	Now   time.Time
+	// Run is the run of dispatch.
+	Run string
 }
 
 // Kind is what dispatch does with an issue.
@@ -96,8 +98,8 @@ const (
 	// Resume: the run is gone but the issue waits for it; the stage goes
 	// on from its last step.
 	Resume Kind = "resume"
-	// Cleanup: the folder of an issue that is done, or that the tracker
-	// leaves out, is removed.
+	// Cleanup: what is left here of an issue that is done, or that the
+	// tracker leaves out, is removed.
 	Cleanup Kind = "cleanup"
 	// Reinstall: a person set run again on a stopped issue.
 	Reinstall Kind = "reinstall"
@@ -130,7 +132,8 @@ type Action struct {
 	// does not count.
 	Resumes int `json:"resumes,omitzero"`
 	// State is the state that the new claim expects: the queue of the
-	// stage, or the working state of a stage that continues.
+	// stage, or the working state of a stage that continues; and the one
+	// that Otherwise moves the issue from.
 	State string `json:"state,omitempty"`
 	// To is the state that Otherwise moves the issue to.
 	To string `json:"to,omitempty"`
@@ -182,13 +185,7 @@ func Plan(in Input) []Action {
 	for k := range issues {
 		keys[k] = true
 	}
-	for k := range in.Claims {
-		keys[k] = true
-	}
-	for k := range in.Unreadable {
-		keys[k] = true
-	}
-	for k := range in.Folders {
+	for _, k := range in.Kept() {
 		keys[k] = true
 	}
 	var acts []Action
@@ -208,7 +205,8 @@ func Plan(in Input) []Action {
 			alive := run == RunAlive
 			expected := here && (is.State == cl.State || cl.Target != "" && is.State == cl.Target)
 			worker := cl.Worker
-			if _, stopped := in.Stopped[key]; stopped {
+			mark, stopped := in.Stopped[key]
+			if stopped {
 				// It may wait for the answer of a person.
 				worker = ""
 			}
@@ -220,6 +218,10 @@ func Plan(in Input) []Action {
 				acts = append(acts, Action{Kind: Cancel, Issue: key, Stage: cl.Stage, Run: cl.Run,
 					Reason: "the issue moved while the stage ran"})
 				held++
+			case known && stopped && !mark.Told:
+				acts = append(acts, stopAgain(mark))
+			case stopped: // 4: a person may have set run again, which 7 sees without the claim
+				acts = append(acts, Action{Kind: Release, Issue: key, Stage: cl.Stage})
 			case here && cl.Target != "" && is.State == cl.Target: // 3
 				acts = append(acts, Action{Kind: Drop, Issue: key, Stage: cl.Stage, Worker: worker})
 			case !expected || is.Flow != FlowRun: // 4
@@ -246,14 +248,20 @@ func Plan(in Input) []Action {
 			}
 			continue
 		}
-		if in.Folders[key] && (!known || is.StateType == "completed" || is.StateType == "canceled") { // 6
+		mark, stopped := in.Stopped[key]
+		_, record := in.Records[key]
+		if (in.Folders[key] || record || stopped) && (!known || is.StateType == "completed" || is.StateType == "canceled") { // 6
 			acts = append(acts, Action{Kind: Cleanup, Issue: key})
+			continue
+		}
+		if stopped && !mark.Told {
+			acts = append(acts, stopAgain(mark))
 			continue
 		}
 		if !here || is.Flow != FlowRun { // 11
 			continue
 		}
-		if _, stopped := in.Stopped[key]; stopped { // 7, then the rows below
+		if stopped { // 7, then the rows below
 			acts = append(acts, Action{Kind: Reinstall, Issue: key})
 		}
 		if owner := c.workingStage(is.State); owner != nil { // 8
@@ -271,9 +279,9 @@ func Plan(in Input) []Action {
 		}
 		if len(is.BlockedBy) > 0 { // 9
 			if cycle := blockCycle(key, issues); cycle != "" {
-				acts = append(acts, Action{Kind: Stop, Issue: key, Reason: "blocked_by goes in a circle: " + cycle})
+				acts = append(acts, Action{Kind: Stop, Issue: key, Stage: st.Name, Reason: "blocked_by goes in a circle: " + cycle})
 			} else {
-				acts = append(acts, Action{Kind: Blocked, Issue: key, Blockers: slices.Clone(is.BlockedBy)})
+				acts = append(acts, Action{Kind: Blocked, Issue: key, Stage: st.Name, Blockers: slices.Clone(is.BlockedBy)})
 			}
 			continue
 		}
@@ -306,6 +314,33 @@ func Plan(in Input) []Action {
 		acts = append(acts, act)
 	}
 	return acts
+}
+
+// Kept are the issues that this machine keeps something of: in kv, or a
+// folder.
+func (in Input) Kept() []string {
+	keys := map[string]bool{}
+	for k := range in.Claims {
+		keys[k] = true
+	}
+	for k := range in.Records {
+		keys[k] = true
+	}
+	for k := range in.Stopped {
+		keys[k] = true
+	}
+	for k := range in.Unreadable {
+		keys[k] = true
+	}
+	for k := range in.Folders {
+		keys[k] = true
+	}
+	return slices.SortedFunc(maps.Keys(keys), CompareKeys)
+}
+
+// stopAgain goes on with a stop that was cut off.
+func stopAgain(mark Stopped) Action {
+	return Action{Kind: Stop, Issue: mark.Issue, Stage: mark.Stage, Reason: mark.Reason}
 }
 
 // runOf is the state of the run of a claim. A claim without one is of a
@@ -344,7 +379,7 @@ func (c *configView) prepare(a Action, is Issue, in Input) Action {
 			requires = *t.Requires
 		}
 		if missing := c.missing(a.Issue, requires, in); len(missing) > 0 {
-			return Action{Kind: Otherwise, Issue: a.Issue, Stage: a.Stage, To: st.Otherwise,
+			return Action{Kind: Otherwise, Issue: a.Issue, Stage: a.Stage, State: a.State, To: st.Otherwise,
 				Reason: "specs/" + a.Issue + "/ lacks " + strings.Join(missing, ", ")}
 		}
 	}

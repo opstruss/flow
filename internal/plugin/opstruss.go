@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"strings"
 
+	"github.com/opstruss/flow/internal/childenv"
 	"github.com/opstruss/flow/internal/core"
 )
 
@@ -22,6 +23,7 @@ func runStates(ctx context.Context, root string) (map[string]core.RunState, erro
 		return nil, errors.New("no $OPSTRUSS_STACK: opstruss runs this task")
 	}
 	cmd := exec.CommandContext(ctx, "opstruss", "-C", root, "--stack", stack, "runs", "--limit", "0", "--json")
+	cmd.Env = childenv.Environ()
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {

@@ -18,6 +18,23 @@ type Tracker interface {
 	// for claims and folders. It leaves out an issue that was deleted or
 	// archived, or that is in another team now.
 	Issues(ctx context.Context, keys []string) ([]core.Issue, error)
+	// Read reads one issue of the team whole.
+	Read(ctx context.Context, issue string) (core.Full, error)
+	// Board reads the open issues of the workspace.
+	Board(ctx context.Context) ([]core.BoardIssue, error)
+	// Move moves an issue from the state with the key from in states to
+	// the state with the key to, and gives false, without an error, when it
+	// is in neither: a person moved it.
+	Move(ctx context.Context, issue, from, to string) (bool, error)
+	// Stop replaces the label run of an issue with stopped, and leaves an
+	// issue without the label run as it is.
+	Stop(ctx context.Context, issue string) error
+	// SetType puts the label of a type on an issue that has none of the
+	// group type, and leaves another one as it is.
+	SetType(ctx context.Context, issue, typ string) error
+	// Comment makes the comment with the id on an issue, or gives it the
+	// body when it is there.
+	Comment(ctx context.Context, issue, id, body string) error
 }
 
 // Applied is what the unit tracker gives: the ids of what opstruss up made

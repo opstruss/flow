@@ -5,8 +5,9 @@
 //	fake-services port                          a free port of this machine
 //	fake-services init <dir> <config>           the data of the services, for the team of opstruss-flow.yaml
 //	fake-services serve <dir>                   the services, behind the proxy of <dir>/proxy
-//	fake-services issue <dir> <key> [edit]...   adds an issue, or edits one: state=<key>, +<label>, -<label>, blocked=<key>, archived
-//	fake-services show <dir> <key>              an issue, as JSON
+//	fake-services issue <dir> <key> [edit]...   adds an issue, or edits one: state=<key>, +<label>, -<label>, blocked=<key>,
+//	                                            title=<text>, body=<text>, comment=<text>, archived
+//	fake-services show <dir> <key>              an issue: its state, labels, and comments
 //	fake-services limit <dir> <seconds>         the quota of the tracker refuses its next call
 //	fake-services up <unit>                     up of a setup unit, as a plugin runs it
 //	fake-services guard <workspace>             waits for a signal, and stops the daemon of the workspace
@@ -18,6 +19,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -34,11 +36,13 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/http/cgi"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -46,7 +50,10 @@ import (
 	"time"
 
 	"github.com/opstruss/flow/internal/config"
+	"github.com/opstruss/flow/internal/git"
+	"github.com/opstruss/flow/internal/tracker"
 	"github.com/opstruss/flow/internal/tracker/linear/lineartest"
+	"github.com/opstruss/flow/internal/workspace"
 )
 
 func main() {
@@ -109,6 +116,10 @@ func states(cfg *config.Config) [][2]string {
 }
 
 func initData(dir, file string) error {
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return err
+	}
 	b, err := os.ReadFile(file)
 	if err != nil {
 		return err
@@ -117,8 +128,59 @@ func initData(dir, file string) error {
 	if err != nil {
 		return err
 	}
-	data, _ := lineartest.NewData(cfg.Tracker.Team, states(cfg))
-	return save(dir, data)
+	data, _ := team(cfg)
+	if err := save(dir, data); err != nil {
+		return err
+	}
+	for _, name := range slices.Sorted(maps.Keys(cfg.Repos)) {
+		owner, repo, err := config.ParseRepoURL(cfg.Repos[name].URL)
+		if err != nil {
+			return err
+		}
+		if err := initRepo(filepath.Join(dir, "git", owner, repo+".git")); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// initRepo makes a repository on GitHub, with one commit on main.
+func initRepo(path string) error {
+	ctx := context.Background()
+	person := path + ".person"
+	if err := os.MkdirAll(person, 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(person, "README.md"), []byte("# App\n"), 0o600); err != nil {
+		return err
+	}
+	for _, args := range [][]string{
+		{"init", "--quiet", "--bare", "--initial-branch=main", path},
+		{"init", "--quiet", "--initial-branch=main"},
+		{"add", "."},
+		{"-c", "user.name=A Person", "-c", "user.email=person@example.invalid", "commit", "--quiet", "-m", "start"},
+		{"push", "--quiet", path, "main"},
+	} {
+		if _, err := (git.Git{Dir: person}).Run(ctx, args...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// team is the team of the tracker for the file, with what the unit tracker
+// gives for it.
+func team(cfg *config.Config) (lineartest.Data, tracker.Applied) {
+	data, a := lineartest.NewData(cfg.Tracker.Team, states(cfg))
+	for _, g := range []struct {
+		group string
+		names []string
+	}{{tracker.GroupType, slices.Sorted(maps.Keys(cfg.Types))}, {tracker.GroupProfile, slices.Sorted(maps.Keys(cfg.Profiles))}} {
+		for _, name := range g.names {
+			a.Labels[g.group][name] = data.LabelID(g.group + ":" + name)
+		}
+	}
+	return data, a
 }
 
 func save(dir string, data lineartest.Data) error {
@@ -171,6 +233,12 @@ func edit(d *lineartest.Data, key string, edits []string) error {
 			is.State = "state-" + value
 		case name == "blocked":
 			is.BlockedBy = append(is.BlockedBy, value)
+		case name == "title":
+			is.Title = value
+		case name == "body":
+			is.Body = value
+		case name == "comment":
+			d.Comments = append(d.Comments, &lineartest.Comment{ID: fmt.Sprintf("person-%d", len(d.Comments)), Issue: key, Author: "Ann", Body: value, At: time.Now().UTC()})
 		case name == "archived":
 			is.Archived = true
 		case strings.HasPrefix(e, "+"):
@@ -195,11 +263,10 @@ func show(d *lineartest.Data, key string) error {
 	if is == nil {
 		return fmt.Errorf("no issue %s", key)
 	}
-	b, err := json.Marshal(is)
-	if err != nil {
-		return err
+	fmt.Printf("state %s\nlabels %s\n", d.StateName(is), strings.Join(d.LabelNames(is), " "))
+	for _, c := range d.CommentsOf(key) {
+		fmt.Printf("comment, %d edits:\n%s\n", c.Edits, c.Body)
 	}
-	fmt.Println(string(b))
 	return nil
 }
 
@@ -211,8 +278,10 @@ func up(unit string) error {
 		return err
 	}
 	var in struct {
-		Name   string         `json:"name"`
-		Config jsontext.Value `json:"config"`
+		Name        string            `json:"name"`
+		Root        string            `json:"root"`
+		Config      jsontext.Value    `json:"config"`
+		Credentials map[string]string `json:"credentials"`
 	}
 	if err := json.Unmarshal(b, &in); err != nil {
 		return err
@@ -225,11 +294,20 @@ func up(unit string) error {
 	var out any
 	switch unit {
 	case config.UnitTracker:
-		_, a := lineartest.NewData(cfg.Tracker.Team, states(cfg))
+		_, a := team(cfg)
 		a.Digest = digest
 		out = a
 	case config.UnitRepo:
-		out = map[string]string{"digest": digest, "path": "", "default_branch": "main", "visibility": "private"}
+		work, err := cfg.WorkDir(in.Root, os.Getenv("OPSTRUSS_PROJECT"), runtime.GOOS)
+		if err != nil {
+			return err
+		}
+		clone := workspace.Dirs{Root: in.Root, Work: work}.CloneDir(cfg, in.Name)
+		token := in.Credentials[cfg.Identities[cfg.IdentityFor("author", "")].Secret]
+		if err := git.Clone(context.Background(), clone, cfg.Repos[in.Name].URL, token); err != nil {
+			return err
+		}
+		out = map[string]string{"digest": digest, "path": clone, "default_branch": "main", "visibility": "private"}
 	case config.UnitIdentity:
 		out = map[string]string{"digest": digest, "login": in.Name}
 	case config.UnitSkill:
@@ -280,7 +358,28 @@ func hosts(dir string) map[string]http.Handler {
 			w.WriteHeader(rec.Code)
 			_, _ = w.Write(rec.Body.Bytes())
 		}),
+		"github.com": http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// Every repository is private: a request without a token gets
+			// what GitHub gives it.
+			user, token, ok := r.BasicAuth()
+			if !ok || user != "x-access-token" || !strings.HasPrefix(token, "ghp_") {
+				w.Header().Set("WWW-Authenticate", `Basic realm="GitHub"`)
+				http.Error(w, "no token", http.StatusUnauthorized)
+				return
+			}
+			(&cgi.Handler{Path: filepath.Join(gitExecPath(), "git-http-backend"), Dir: dir,
+				Env: []string{"GIT_PROJECT_ROOT=" + filepath.Join(dir, "git"), "GIT_HTTP_EXPORT_ALL=1", "REMOTE_USER=" + token}}).ServeHTTP(w, r)
+		}),
 	}
+}
+
+// gitExecPath is where the programs of git are.
+func gitExecPath() string {
+	out, err := (git.Git{}).Run(context.Background(), "--exec-path")
+	if err != nil {
+		log.Fatal(err)
+	}
+	return strings.TrimSpace(out)
 }
 
 // serve serves the services until the process ends.
@@ -290,6 +389,10 @@ func serve(dir string) error {
 		<-end
 		os.Exit(0)
 	}()
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return err
+	}
 	services := hosts(dir)
 	ca, err := newCA()
 	if err != nil {

@@ -61,6 +61,13 @@ type Record struct {
 	Attempts map[string]int `json:"attempts,omitempty"`
 	Rounds   map[string]int `json:"rounds,omitempty"`
 	Resumes  map[string]int `json:"resumes,omitempty"`
+	// Blockers are the issues that block it, as the issue says.
+	Blockers []string `json:"blockers,omitempty"`
+	// Scope are the repositories that its plan changes, or none for all.
+	Scope []string `json:"scope,omitempty"`
+	// Judged is the stage and attempt whose result the counts hold, so that
+	// a finish that was cut off does not count it twice.
+	Judged string `json:"judged,omitempty"`
 	// Since is when the issue stopped before a person last set run again:
 	// the comments after it answer the stop. Granted is when that was, from
 	// when the token limits count anew.
@@ -71,12 +78,21 @@ type Record struct {
 // Stopped is kv stopped-<issue>: why an issue stopped, until a person sets
 // run again.
 type Stopped struct {
-	V      int       `json:"v"`
-	Issue  string    `json:"issue"`
-	Stage  string    `json:"stage,omitempty"`
-	Reason string    `json:"reason"`
-	Run    string    `json:"run,omitempty"`
-	At     time.Time `json:"at"`
+	V      int    `json:"v"`
+	Issue  string `json:"issue"`
+	Stage  string `json:"stage"`
+	Reason string `json:"reason"`
+	// Run is the run whose log says more.
+	Run string    `json:"run"`
+	At  time.Time `json:"at"`
+	// Told is true once the issue says so: its comment is there, and its
+	// label is stopped. Until then the stop goes on, whatever was cut off.
+	Told bool `json:"told"`
+}
+
+// Comment is the id of the comment that says why the issue stopped.
+func (s Stopped) Comment() string {
+	return CommentID(s.Issue, "stop "+s.At.UTC().Format(time.RFC3339Nano))
 }
 
 // Memory is what kv holds of the issues, by the key of the issue.

@@ -45,6 +45,9 @@ func newTick(t *testing.T) *tick {
 	}
 	data, applied := lineartest.NewData(cfg.Tracker.Team, states)
 	applied.Digest = cfg.Digest(config.UnitTracker, "")
+	for name := range cfg.Types {
+		applied.Labels["type"][name] = data.LabelID("type:" + name)
+	}
 	repos, identities := map[string]any{}, map[string]any{}
 	for name := range cfg.Repos {
 		repos[name] = map[string]any{"digest": cfg.Digest(config.UnitRepo, name), "path": "/clones/" + name}
@@ -56,8 +59,10 @@ func newTick(t *testing.T) *tick {
 	k.in = map[string]any{
 		"root":        k.root,
 		"credentials": map[string]string{"linear": lineartest.Key},
-		"applied": map[string]any{"tracker": applied, "repos": repos, "identities": identities,
-			"skill": map[string]any{"digest": cfg.Digest(config.UnitSkill, "")}},
+		"tracker":     applied,
+		"repos":       repos,
+		"identities":  identities,
+		"skill":       map[string]any{"digest": cfg.Digest(config.UnitSkill, "")},
 	}
 	state := t.TempDir()
 	k.work = filepath.Join(state, "opstruss-flow", "product")
@@ -112,20 +117,30 @@ func (k *tick) run() (out struct {
 	Wait string `json:"wait"`
 }, log string, code int) {
 	k.t.Helper()
-	inputs(k.t, k.in)
+	log, code = k.task("dispatch", nil, &out)
+	return out, log, code
+}
+
+// task runs a task of the plugin core with the inputs of the tick and
+// extra, and reads its outputs into out.
+func (k *tick) task(name string, extra map[string]any, out any) (log string, code int) {
+	k.t.Helper()
+	in := maps.Clone(k.in)
+	maps.Copy(in, extra)
+	inputs(k.t, in)
 	file := filepath.Join(k.t.TempDir(), "output")
 	k.t.Setenv("OPSTRUSS_OUTPUT", file)
-	code, log = call("--catalog", version.Version, "core", "dispatch")
-	if code == 0 {
+	code, log = call("--catalog", version.Version, "core", name)
+	if code == 0 && out != nil {
 		b, err := os.ReadFile(file)
 		if err != nil {
 			k.t.Fatal(err)
 		}
-		if err := json.Unmarshal(b, &out, json.RejectUnknownMembers(true)); err != nil {
+		if err := json.Unmarshal(b, out, json.RejectUnknownMembers(true)); err != nil {
 			k.t.Fatalf("%v: %s", err, b)
 		}
 	}
-	return out, log, code
+	return log, code
 }
 
 // TestDispatch runs a tick over issues in every kind of state, and reads
@@ -239,7 +254,7 @@ func TestDispatchReinstall(t *testing.T) {
 	k.linear.Edit(func(d *lineartest.Data) { d.Add("ENG-1", "in_progress", "flow:run") })
 	k.in["records"] = map[string]any{"issue-eng-1": core.Record{V: 1, Issue: "ENG-1", Stage: "rework", Attempts: map[string]int{"rework": 2},
 		Rounds: map[string]int{"review": 5}, Resumes: map[string]int{"rework": 3}}}
-	k.in["stopped"] = map[string]any{"stopped-eng-1": core.Stopped{V: 1, Issue: "ENG-1", Reason: "no", At: time.Now().Add(-time.Hour)}}
+	k.in["stopped"] = map[string]any{"stopped-eng-1": core.Stopped{V: 1, Issue: "ENG-1", Reason: "no", At: time.Now().Add(-time.Hour), Told: true}}
 	out, log, code := k.run()
 	if code != 0 {
 		t.Fatalf("exit %d: %s", code, log)
@@ -276,24 +291,23 @@ func TestDispatchWaits(t *testing.T) {
 func TestDispatchStale(t *testing.T) {
 	k := newTick(t)
 	k.linear.Edit(func(d *lineartest.Data) { d.Add("ENG-1", "inbox", "flow:run") })
-	a := k.in["applied"].(map[string]any)
-	a["repos"].(map[string]any)["source"] = map[string]any{"digest": "sha256:old"}
-	delete(a["identities"].(map[string]any), "second")
+	k.in["repos"].(map[string]any)["source"] = map[string]any{"digest": "sha256:old"}
+	delete(k.in["identities"].(map[string]any), "second")
 	out, log, code := k.run()
 	if code != 0 || len(out.Start) != 0 || !strings.Contains(log, "ENG-1: hold plan: opstruss-flow.yaml changed since opstruss up applied it (repos.source, identities.second); run opstruss up -d") {
 		t.Errorf("exit %d: %+v: %s", code, out, log)
 	}
 	// Without the ids of the tracker, nothing can be read.
 	n := len(k.linear.Requests())
-	a["tracker"] = map[string]any{}
+	k.in["tracker"] = map[string]any{}
 	if _, log, code := k.run(); code != 1 || !strings.Contains(log, "opstruss up has not set the tracker up yet; run opstruss up -d") {
 		t.Errorf("exit %d: %s", code, log)
 	}
-	a["tracker"] = map[string]any{"digest": k.cfg.Digest(config.UnitTracker, ""), "team": "team-eng"}
+	k.in["tracker"] = map[string]any{"digest": k.cfg.Digest(config.UnitTracker, ""), "team": "team-eng"}
 	if _, log, code := k.run(); code != 1 || !strings.Contains(log, "name no team, or no label run") {
 		t.Errorf("exit %d: %s", code, log)
 	}
-	a["tracker"] = map[string]any{"digest": "sha256:old", "team": "team-eng"}
+	k.in["tracker"] = map[string]any{"digest": "sha256:old", "team": "team-eng"}
 	if _, log, code := k.run(); code != 1 || !strings.Contains(log, "opstruss-flow.yaml changed since opstruss up applied it (tracker,") {
 		t.Errorf("exit %d: %s", code, log)
 	}

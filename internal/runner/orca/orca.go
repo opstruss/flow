@@ -22,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/opstruss/flow/internal/childenv"
 	"github.com/opstruss/flow/internal/runner"
 )
 
@@ -29,8 +30,8 @@ import (
 type Runner struct {
 	// Bin is the orca program; orca in PATH without it.
 	Bin string
-	// Env is the environment of orca; the environment of the process
-	// without it.
+	// Env is the environment of orca; that of the process without it, less
+	// what OpsTruss gives a task.
 	Env []string
 	// Coordinator is the handle of the terminal that is the identity of
 	// the workspace in Orca, which EnsureCoordinator gives.
@@ -94,8 +95,8 @@ func (r *Runner) call(ctx context.Context, out any, args ...string) error {
 		stderr.Write(e)
 	} else {
 		cmd := exec.CommandContext(ctx, bin, append(args, "--json")...)
-		if r.Env != nil {
-			cmd.Env = r.Env
+		if cmd.Env = r.Env; cmd.Env == nil {
+			cmd.Env = childenv.Environ()
 		}
 		cmd.Stdout, cmd.Stderr = &stdout, &stderr
 		runErr = cmd.Run()

@@ -122,18 +122,7 @@ func (t *Tracker) filter(keys []string) map[string]any {
 // the keys given; see tracker.Tracker. A team that the credential does not
 // see is an error rather than a team without issues.
 func (t *Tracker) Issues(ctx context.Context, keys []string) ([]core.Issue, error) {
-	states := map[string]string{}
-	for key, id := range t.Applied.States {
-		states[id] = key
-	}
-	groups := []string{}
-	names := map[string]string{}
-	for _, g := range []string{tracker.GroupFlow, tracker.GroupType, tracker.GroupProfile} {
-		if id := t.Applied.Groups[g]; id != "" {
-			groups = append(groups, id)
-			names[id] = g
-		}
-	}
+	groups, _ := t.groups()
 	var out []core.Issue
 	vars := map[string]any{"team": t.Applied.Team, "filter": t.filter(keys), "groups": groups, "after": nil}
 	for {
@@ -151,15 +140,8 @@ func (t *Tracker) Issues(ctx context.Context, keys []string) ([]core.Issue, erro
 							ID   string `json:"id"`
 							Type string `json:"type"`
 						} `json:"state"`
-						Labels struct {
-							Nodes []struct {
-								Name   string `json:"name"`
-								Parent struct {
-									ID string `json:"id"`
-								} `json:"parent"`
-							} `json:"nodes"`
-						} `json:"labels"`
-						InverseRelations relations `json:"inverseRelations"`
+						Labels           groupLabels `json:"labels"`
+						InverseRelations relations   `json:"inverseRelations"`
 					} `json:"nodes"`
 					PageInfo pageInfo `json:"pageInfo"`
 				} `json:"issues"`
@@ -172,21 +154,10 @@ func (t *Tracker) Issues(ctx context.Context, keys []string) ([]core.Issue, erro
 			return nil, fmt.Errorf("linear: the team that opstruss up applied has the key %s now, and tracker.team is %s", data.Team.Key, t.Key)
 		}
 		for _, n := range data.Team.Issues.Nodes {
-			is := core.Issue{Key: n.Identifier, State: states[n.State.ID], StateType: n.State.Type, Flow: core.FlowOff,
+			is := core.Issue{Key: n.Identifier, State: t.stateKey(n.State.ID), StateType: n.State.Type,
 				Priority: n.Priority, BlockedBy: n.InverseRelations.blockers(),
 				Outside: t.Project != "" && n.Project.Name != t.Project}
-			for _, l := range n.Labels.Nodes {
-				switch names[l.Parent.ID] {
-				case tracker.GroupFlow:
-					if l.Name == core.FlowRun || l.Name == core.FlowStopped {
-						is.Flow = l.Name
-					}
-				case tracker.GroupType:
-					is.Type = l.Name
-				case tracker.GroupProfile:
-					is.Profile = l.Name
-				}
-			}
+			t.label(&is, n.Labels)
 			for after := n.InverseRelations.PageInfo.next(); after != nil; {
 				var more struct {
 					Issue struct {

@@ -74,10 +74,17 @@ func TestWrites(t *testing.T) {
 	kv := map[string]jsontext.Value{
 		"claim-eng-1": old, "claim-eng-2": raw(t, Claim{V: 1, Issue: "ENG-2"}), "claim-eng-3": raw(t, Claim{V: 1, Issue: "ENG-3"}),
 		"issue-eng-4":   raw(t, Record{V: 1, Issue: "ENG-4", Stage: "dev", Attempts: map[string]int{"dev": 2}, Rounds: map[string]int{"review": 5}, Resumes: map[string]int{"dev": 3}}),
-		"stopped-eng-4": raw(t, Stopped{V: 1, Issue: "ENG-4", At: at}),
-		"stopped-eng-5": raw(t, Stopped{V: 1, Issue: "ENG-5", At: at}),
+		"stopped-eng-4": raw(t, Stopped{V: 1, Issue: "ENG-4", At: at, Told: true}),
+		"stopped-eng-5": raw(t, Stopped{V: 1, Issue: "ENG-5", At: at, Told: true}),
+		"stopped-eng-8": jsontext.Value(`{"v":1,"issue":"ENG-8","stage":"dev","reason":"old","at":"2026-11-29T10:00:00Z","told":false,"later":1}`),
+		"issue-eng-9":   raw(t, Record{V: 1, Issue: "ENG-9", Blockers: []string{"ENG-1"}}),
+		"issue-eng-10":  raw(t, Record{V: 1, Issue: "ENG-10", Stage: "plan", Attempts: map[string]int{"plan": 1}}),
+		"issue-eng-11":  raw(t, Record{V: 1, Issue: "ENG-11"}),
+		"claim-eng-12":  raw(t, Claim{V: 1, Issue: "ENG-12", Run: "r12"}),
 	}
 	in.Memory = ReadMemory(kv)
+	in.Run = "20261129T120000Z-tick"
+	in.Folders["ENG-13"] = true
 	settings := config.Resolved{Agent: "claude", Kind: "claude", Model: "opus", Effort: "high"}
 	w := WritesOf(in, kv, []Action{
 		{Kind: Leave, Issue: "ENG-9"},
@@ -88,7 +95,15 @@ func TestWrites(t *testing.T) {
 		{Kind: Reinstall, Issue: "ENG-5"},
 		{Kind: NewClaim, Issue: "ENG-5", Stage: "plan", Workflow: "builtin", Attempt: 1, Settings: settings, State: "inbox"},
 		{Kind: Hold, Issue: "ENG-6"},
-		{Kind: Blocked, Issue: "ENG-7"},
+		{Kind: Blocked, Issue: "ENG-4", Stage: "plan", Blockers: []string{"ENG-1"}},
+		{Kind: Blocked, Issue: "ENG-7", Stage: "plan", Blockers: []string{"ENG-1", "ENG-2"}},
+		{Kind: Stop, Issue: "ENG-8", Stage: "dev", Reason: "old"},
+		{Kind: Blocked, Issue: "ENG-9", Stage: "plan", Blockers: []string{"ENG-1"}},
+		{Kind: Otherwise, Issue: "ENG-10", Stage: "dev", State: "ready_to_dev", To: "inbox", Reason: "no plan"},
+		{Kind: Cleanup, Issue: "ENG-11"},
+		{Kind: Cleanup, Issue: "ENG-13"},
+		{Kind: Stop, Issue: "ENG-12", Stage: "dev", Reason: "new", Worker: "ctx_12"},
+		{Kind: Stop, Issue: "ENG-5", Stage: "plan", Reason: "again"},
 	})
 	if got := slices.Sorted(maps.Keys(w.Start)); !slices.Equal(got, []string{"eng-1", "eng-5"}) {
 		t.Fatalf("start %v", got)
@@ -118,8 +133,34 @@ func TestWrites(t *testing.T) {
 	if re := w.Reinstall["eng-5"]; re.Record.V != 1 || re.Record.Issue != "ENG-5" || string(re.Before) != "null" || len(w.Reinstall) != 2 {
 		t.Errorf("reinstall %+v", w.Reinstall)
 	}
+	// A stop that was cut off keeps its mark, whose comment is the same.
+	if got := w.Stop["eng-8"]; string(got.Stopped) != string(kv["stopped-eng-8"]) || string(got.Before) != string(got.Stopped) || string(got.Claim) != "null" {
+		t.Errorf("stop %+v", got)
+	}
+	// A new one holds its claim, and the run that says more.
+	st := w.Stop["eng-12"]
+	if want := (Stopped{V: 1, Issue: "ENG-12", Stage: "dev", Reason: "new", Run: in.Run, At: now}); string(st.Stopped) != string(raw(t, want)) ||
+		string(st.Before) != "null" || string(st.Claim) != string(kv["claim-eng-12"]) || st.Worker != "ctx_12" || !OwnComment("ENG-12", want.Comment()) {
+		t.Errorf("stop %+v", st)
+	}
+	// After a reinstall in the same tick, kv holds no mark.
+	if got := w.Stop["eng-5"]; string(got.Before) != "null" || !strings.Contains(string(got.Stopped), "again") || len(w.Stop) != 3 {
+		t.Errorf("stop %+v", w.Stop)
+	}
+	if got := w.Move["eng-10"]; got.From != "ready_to_dev" || got.To != "inbox" || len(got.Posts) != 1 || got.Posts[0].Message != "note" ||
+		got.Posts[0].Vars["text"] != "no plan" || got.Posts[0].ID != CommentID("ENG-10", `otherwise dev {"plan":1}`) || len(w.Move) != 1 {
+		t.Errorf("move %+v", w.Move)
+	}
+	// Blockers that the issue names already are not written again.
+	if got := w.Block["eng-7"]; !slices.Equal(got.Record.Blockers, []string{"ENG-1", "ENG-2"}) || got.Record.Issue != "ENG-7" ||
+		string(got.Before) != "null" || len(w.Block) != 1 {
+		t.Errorf("block %+v", w.Block)
+	}
+	if got := w.Forget["eng-11"]; string(got.Record) != string(kv["issue-eng-11"]) || string(got.Stopped) != "null" || len(w.Forget) != 1 {
+		t.Errorf("forget %+v", w.Forget)
+	}
 	// Nothing to do is still an object for each kind.
-	if b := string(raw(t, WritesOf(in, kv, nil))); b != `{"cancel":{},"end":{},"reinstall":{},"start":{}}` {
+	if b := string(raw(t, WritesOf(in, kv, nil))); b != `{"cancel":{},"end":{},"reinstall":{},"start":{},"stop":{},"move":{},"block":{},"forget":{}}` {
 		t.Errorf("no actions: %s", b)
 	}
 }

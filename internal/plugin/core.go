@@ -27,10 +27,10 @@ var linearURL = linear.API
 
 // applied are the outputs of the setup units: what opstruss up applied.
 type applied struct {
-	Tracker    tracker.Applied        `json:"tracker"`
-	Repos      map[string]appliedPart `json:"repos"`
-	Identities map[string]appliedPart `json:"identities"`
-	Skill      appliedPart            `json:"skill"`
+	Tracker    tracker.Applied
+	Repos      map[string]appliedPart
+	Identities map[string]appliedPart
+	Skill      appliedPart
 }
 
 // appliedPart is what dispatch reads of the outputs of a setup unit.
@@ -90,7 +90,8 @@ func (c *Call) tracker(cfg *config.Config, a tracker.Applied) (tracker.Tracker, 
 // credentials are the values of the secrets that the file names.
 func (c *Call) credentials() (map[string]string, error) {
 	var m map[string]string
-	return m, c.input("credentials", &m)
+	err := c.input("credentials", &m)
+	return m, err
 }
 
 // workDir is work_dir of the workspace at root.
@@ -114,11 +115,10 @@ func coreDispatch(c *Call) error {
 	if err != nil {
 		return err
 	}
-	var in struct {
-		root, waiting string
-		applied       applied
-	}
-	for name, v := range map[string]any{"root": &in.root, "waiting": &in.waiting, "applied": &in.applied} {
+	var root, waiting string
+	var a applied
+	for name, v := range map[string]any{"root": &root, "waiting": &waiting, "tracker": &a.Tracker, "repos": &a.Repos,
+		"identities": &a.Identities, "skill": &a.Skill} {
 		if err := c.input(name, v); err != nil {
 			return err
 		}
@@ -131,21 +131,21 @@ func coreDispatch(c *Call) error {
 		}
 		maps.Copy(kv, part)
 	}
-	if in.waiting != "" {
-		c.logf("the tracker asked to wait, at %s", in.waiting)
+	if waiting != "" {
+		c.logf("the tracker asked to wait, at %s", waiting)
 		return c.WriteOutputs(dispatched{Writes: core.WritesOf(core.Input{}, nil, nil)})
 	}
-	tr, err := c.tracker(cfg, in.applied.Tracker)
+	tr, err := c.tracker(cfg, a.Tracker)
 	if err != nil {
 		return err
 	}
-	work, err := workDir(cfg, in.root)
+	work, err := workDir(cfg, root)
 	if err != nil {
 		return err
 	}
 	ctx, stop := cancellable()
 	defer stop()
-	input, err := readTick(ctx, cfg, tr, in.root, work, kv)
+	input, err := readTick(ctx, cfg, tr, root, work, kv)
 	if wait, ok := tracker.RetryAfter(err); ok {
 		c.logf("%v; dispatch waits %s", err, wait)
 		return c.WriteOutputs(dispatched{Writes: core.WritesOf(core.Input{}, nil, nil), Wait: wait.String()})
@@ -153,7 +153,7 @@ func coreDispatch(c *Call) error {
 	if err != nil {
 		return err
 	}
-	input.Stale = in.applied.stale(cfg)
+	input.Stale = a.stale(cfg)
 	acts := core.Plan(input)
 	for _, a := range acts {
 		c.logf("%s", a)
@@ -164,27 +164,22 @@ func coreDispatch(c *Call) error {
 // readTick reads what one tick of dispatch decides from: what kv holds,
 // the folders, the runs that the claims name, then the issues.
 func readTick(ctx context.Context, cfg *config.Config, tr tracker.Tracker, root, work string, kv map[string]jsontext.Value) (core.Input, error) {
-	in := core.Input{Config: cfg, Memory: core.ReadMemory(kv), Now: time.Now().UTC(),
+	in := core.Input{Config: cfg, Memory: core.ReadMemory(kv), Now: time.Now().UTC(), Run: os.Getenv("OPSTRUSS_RUN"),
 		Documents: func(issue string) map[string]bool { return core.Documents(root, issue) }}
 	var err error
 	if in.Folders, err = core.IssueFolders(work, cfg.Tracker.Team); err != nil {
 		return in, err
 	}
-	keys := map[string]bool{}
-	runs := false
-	for k, cl := range in.Claims {
-		keys[k] = true
-		runs = runs || cl.Run != ""
-	}
-	for k := range in.Folders {
-		keys[k] = true
-	}
-	if runs {
+	for _, cl := range in.Claims {
+		if cl.Run == "" {
+			continue
+		}
 		if in.Runs, err = runStates(ctx, root); err != nil {
 			return in, err
 		}
+		break
 	}
-	in.Issues, err = tr.Issues(ctx, slices.SortedFunc(maps.Keys(keys), core.CompareKeys))
+	in.Issues, err = tr.Issues(ctx, in.Kept())
 	return in, err
 }
 

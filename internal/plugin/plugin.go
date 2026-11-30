@@ -64,10 +64,7 @@ type task func(c *Call) error
 // OpsTruss Flow brings fails with what is missing, rather than doing
 // nothing.
 var tasks = map[string]map[string]task{
-	"core": {
-		"begin": notBuilt, "builtin": notBuilt, "finish": notBuilt,
-		"step": notBuilt, "check": notBuilt, "tasks-left": notBuilt, "git": notBuilt,
-	},
+	"core":     {"builtin": notBuilt, "step": notBuilt, "check": notBuilt, "tasks-left": notBuilt},
 	"tracker":  {"plan": notBuilt, "up": notBuilt},
 	"repo":     {"plan": notBuilt, "up": notBuilt},
 	"identity": {"plan": notBuilt, "up": notBuilt},
@@ -108,7 +105,9 @@ func Main(args []string, log io.Writer) error {
 	if err := readInputs(c); err != nil {
 		return fmt.Errorf("opstruss-flow: %w", err)
 	}
-	return t(c)
+	err := t(c)
+	c.keepEnding(err)
+	return err
 }
 
 // readInputs reads $OPSTRUSS_INPUTS, which holds every input in its own

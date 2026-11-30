@@ -1,0 +1,351 @@
+# Stages from begin to finish in a daemon of OpsTruss, against the fake
+# services, with a script in place of the agents: an issue is planned, its
+# plan is rejected, planned again, and passes; others stop, with why.
+
+[!linux] skip
+
+chmod 0755 bin/opstruss
+chmod 0755 bin/agent
+chmod 0755 bin/stage-of
+env PATH=$WORK/bin:$PATH
+env HOME=$WORK/home
+env LINEAR_API_KEY=lin_api_fake GH_AUTHOR_TOKEN=ghp_author GH_REVIEWER_TOKEN=ghp_reviewer FLOW_HOOK_SECRET=hook-secret-value
+env ISSUES=$WORK/home/.local/state/opstruss-flow/ws/worktrees
+
+mkdir catalog services
+exec cp -R $FLOW/opstruss.catalog.yaml $FLOW/components $FLOW/plugins catalog
+exec cp -R fake/. catalog/plugins
+exec sh -c 'opstruss-flow init ws --team ENG --repo app=https://github.com/acme/app.git --listen 127.0.0.1:$(fake-services port) --dev catalog'
+exec fake-services init services ws/opstruss-flow.yaml
+exec fake-services serve services &services&
+exec sh -c 'until [ -s services/proxy ]; do sleep 0.05; done'
+
+# The script runs the ticks, and the agents are files of agent.
+cd ws
+exec sed -i -e 's/every: 30s/every: 1h/' -e '/^            task: builtin$/,+1c\            task: agent' opstruss.yaml
+exec opstruss validate
+exec fake-services guard . &guard&
+exec opstruss up -d --yes
+
+# ENG-1: the plan.
+exec fake-services issue ../services ENG-1 '+flow:run' 'title=Empty config panics' 'body=Run it with no file.' 'comment=It is urgent.'
+exec fake-services issue ../services ENG-9 'title=Another thing' state=todo
+exec stage-of ENG-1
+exec fake-services show ../services ENG-1
+stdout '^state plan_review$'
+stdout '^labels flow:run type:bug$'
+stdout 'planned ENG-1. Comment here to change the plan'
+stdout '^# Spec of ENG-1$'
+stdout '^- \[ \] T001 Do it$'
+stdout 'OpsTruss Flow\*\*: pass, now in plan_review'
+! exec opstruss state pull _kv/claim-eng-1
+exec opstruss state pull _kv/issue-eng-1
+stdout '"plan": 1'
+stdout '"scope"'
+
+# What the planner got: the documents of its role, the worktree at the base,
+# and nothing that holds a token.
+exec cat seen/ENG-1.plan.files
+cmp stdout ../want/planner
+grep '^# ENG-1: Empty config panics$' seen/ENG-1.plan.issue.md
+grep 'It is urgent' seen/ENG-1.plan.comments.md
+! grep 'OpsTruss Flow' seen/ENG-1.plan.comments.md
+grep 'ENG-9 \| todo \| off \| - \| Another thing' seen/ENG-1.plan.board.md
+exists $ISSUES/ENG-1/repos/app/README.md
+! exec grep -rlE 'ghp_|lin_api' $WORK/home/.local/state
+exists specs/ENG-1/spec.md specs/ENG-1/plan.md specs/ENG-1/tasks.md
+
+# Its plan is rejected, with why, and planned again from what it was.
+exec stage-of ENG-1
+exec fake-services show ../services ENG-1
+stdout '^state inbox$'
+stdout 'OpsTruss Flow\*\*, plan_review: The plan has no test.'
+exec opstruss state pull _kv/issue-eng-1
+stdout -count=2 '"plan_review": 1,?$'
+exec cat seen/ENG-1.plan_review.files
+cmp stdout ../want/plan_reviewer
+exists specs/ENG-1/notes/plan_reviewer/review.md
+exec fake-services issue ../services ENG-1 'comment=Test it with an empty file too.'
+exec stage-of ENG-1
+grep '^# Spec of ENG-1$' seen/ENG-1.plan.spec.md
+grep 'Test it with an empty file too' seen/ENG-1.plan.comments.md
+grep 'attempt 2' specs/ENG-1/plan.md
+exec fake-services show ../services ENG-1
+stdout '^state plan_review$'
+stdout 'Stage: plan, attempt 2'
+
+# It passes, and waits for the developer.
+exec stage-of ENG-1
+exec fake-services show ../services ENG-1
+stdout '^state ready_to_dev$'
+exec fake-services issue ../services ENG-1 '-flow:run'
+
+# ENG-2 asks a person, and goes on with the answer.
+exec fake-services issue ../services ENG-2 '+flow:run' '+type:docs' 'title=Which'
+exec stage-of ENG-2
+exec fake-services show ../services ENG-2
+stdout '^state planning$'
+stdout '^labels flow:stopped type:docs$'
+stdout 'the stage plan needs an answer: Which one\?'
+exec fake-services issue ../services ENG-2 'comment=The second one.' '+flow:run'
+exec stage-of ENG-2
+grep 'new since the issue stopped' seen/ENG-2.plan.comments.md
+exec fake-services show ../services ENG-2
+stdout '^state plan_review$'
+stdout '^labels flow:run type:docs$'
+exec fake-services issue ../services ENG-2 '-flow:run'
+
+# ENG-3 changes code that its role only reads.
+exec fake-services issue ../services ENG-3 '+flow:run'
+exec stage-of ENG-3
+exec fake-services show ../services ENG-3
+stdout '^labels flow:stopped$'
+stdout 'the role planner changed what it may not: in app: M README.md'
+! exists specs/ENG-3
+
+# ENG-4 ends without a result, and then says what it may not.
+exec fake-services issue ../services ENG-4 '+flow:run'
+exec stage-of ENG-4
+exec fake-services show ../services ENG-4
+stdout 'the stage plan ended without specs/ENG-4/result.json'
+exec fake-services issue ../services ENG-4 '+flow:run'
+cp ../agent/ENG-4.plan.2 ../agent/ENG-4.plan
+exec stage-of ENG-4
+exec fake-services show ../services ENG-4
+stdout 'result.json: actions\[0\]: the role planner may not ask for review'
+
+# ENG-5: the step of the agent fails.
+exec fake-services issue ../services ENG-5 '+flow:run'
+exec stage-of ENG-5
+exec fake-services show ../services ENG-5
+stdout '^labels flow:stopped$'
+stdout 'a step of the workflow builtin failed; opstruss runs 20'
+
+# ENG-6: GitHub does not answer, and the issue says what failed.
+exec mv ../services/git ../services/gone
+exec fake-services issue ../services ENG-6 '+flow:run'
+exec stage-of ENG-6
+exec fake-services show ../services ENG-6
+stdout '^state planning$'
+stdout 'git: git fetch: '
+exec mv ../services/gone ../services/git
+
+# ENG-7: the daemon is killed while the agent works. The attempt goes on,
+# in the folder that it has, and its stage ends as if nothing had been.
+cp hold.txt hold
+exec fake-services issue ../services ENG-7 '+flow:run'
+exec opstruss tick -d
+exec sh -c 'until [ -s seen/ENG-7.plan.files ]; do sleep 0.1; done'
+exec sh -c 'kill -9 $(opstruss runs --limit 1 --json | sed -n "s/.*\"pid\": \([0-9]*\).*/\1/p")'
+exec opstruss up -d --yes
+exec rm seen/ENG-7.plan.files
+exec opstruss tick -d
+stdout 'ENG-7: resume plan, attempt 1, claude opus high$'
+exec sh -c 'until [ -s seen/ENG-7.plan.files ]; do sleep 0.1; done'
+grep specs/ENG-7/draft.md seen/ENG-7.plan.files
+rm hold
+exec sh -c 'while opstruss runs --limit 0 --json | grep -q running; do sleep 0.1; done'
+exec fake-services show ../services ENG-7
+stdout '^state plan_review$'
+exec opstruss state pull _kv/issue-eng-7
+stdout '"plan": 1'
+! stdout resumes
+exec fake-services issue ../services ENG-7 '-flow:run'
+
+# ENG-8: a person moves the issue while the agent works. The run is
+# cancelled, and the issue stays where the person moved it, without a word.
+cp hold.txt hold
+exec fake-services issue ../services ENG-8 '+flow:run'
+exec opstruss tick -d
+exec sh -c 'until [ -s seen/ENG-8.plan.files ]; do sleep 0.1; done'
+exec fake-services issue ../services ENG-8 state=todo
+exec opstruss tick -d
+stdout 'ENG-8: cancel plan: the issue moved while the stage ran'
+exec sh -c 'while opstruss runs --limit 0 --json | grep -q running; do sleep 0.1; done'
+exec opstruss logs run-stage
+stdout 'the run was cancelled; dispatch decides'
+exec opstruss tick -d
+stdout 'ENG-8: release plan'
+rm hold
+exec fake-services show ../services ENG-8
+stdout '^state todo$'
+stdout '^labels flow:run$'
+! stdout 'stopped'
+! exec opstruss state pull _kv/claim-eng-8
+exec fake-services issue ../services ENG-8 '-flow:run'
+
+# A run that the claim is not for leaves the issue alone.
+exec opstruss stray
+exec sh -c 'while opstruss runs --limit 0 --json | grep -q running; do sleep 0.1; done'
+exec opstruss logs run-stage
+stderr 'no claim of ENG-1 is for this run'
+stdout 'finish: success'
+exec fake-services show ../services ENG-1
+stdout '^state ready_to_dev$'
+stdout '^labels type:bug$'
+
+kill -INT guard
+wait guard
+stdout 'stopped the daemon'
+
+-- ws/workflows/probe.yaml --
+tasks:
+  agent:
+    internal: true
+    concurrency: parallel
+    dir: ..
+    inputs:
+      issue: {type: string, required: true}
+      stage: {type: string, required: true}
+    run: [../bin/agent, "${{ inputs.issue }}", "${{ inputs.stage }}"]
+  stray:
+    steps:
+      - http:
+          url: http://${{ fromYAML(file('../opstruss.yaml')).daemon.listen }}/stage
+          method: POST
+          headers: {Authorization: "Bearer ${{ secrets.hook }}"}
+          body: {issue: ENG-1, stage: plan, workflow: builtin}
+-- bin/opstruss --
+#!/bin/sh
+PATH=${PATH#*:}
+HTTPS_PROXY=$(cat "$WORK/services/proxy") || exit
+https_proxy=$HTTPS_PROXY
+SSL_CERT_FILE=$WORK/services/ca.pem
+export PATH HTTPS_PROXY https_proxy SSL_CERT_FILE
+exec opstruss "$@"
+-- bin/stage-of --
+#!/bin/sh
+# One tick, and the run of the stage that it starts.
+opstruss tick -d || exit
+while opstruss runs --limit 0 --json | grep -q '"status": "running"'; do sleep 0.1; done
+opstruss logs run-stage
+-- bin/agent --
+#!/bin/sh
+# Plays the agent of a stage: agent/<issue>.<stage>, in the folder of the
+# role. What the agent sees first is kept in seen.
+ws=$PWD
+case $2 in
+plan) role=planner ;;
+plan_review) role=plan_reviewer ;;
+esac
+cd "$HOME/.local/state/opstruss-flow/ws/worktrees/$1/roles/$role" || exit
+mkdir -p "$ws/seen"
+find . -type f | sort > "$ws/seen/$1.$2.files"
+for f in specs/$1/*.md; do cp "$f" "$ws/seen/$1.$2.$(basename "$f")"; done
+. "$ws/../agent/$1.$2"
+-- agent/ENG-1.plan --
+n=1
+[ ! -e specs/ENG-1/plan.md ] || n=2
+printf '# Spec of ENG-1\n' > specs/ENG-1/spec.md
+printf '# Plan of ENG-1, attempt %s\n' "$n" > specs/ENG-1/plan.md
+printf '# Tasks\n\n- [ ] T001 Do it\n' > specs/ENG-1/tasks.md
+type='"issue_type": "bug",'
+[ "$n" = 1 ] || type=
+printf '{"verdict": "pass", "summary": "planned", %s "scope": ["app"], "actions": []}' "$type" > specs/ENG-1/result.json
+-- agent/ENG-1.plan_review --
+if grep -q 'attempt 1' specs/ENG-1/plan.md; then
+  printf 'No test.\n' > specs/ENG-1/review.md
+  printf '{"verdict": "fail", "summary": "The plan has no test."}' > specs/ENG-1/result.json
+else
+  printf '{"verdict": "pass", "summary": "Fine."}' > specs/ENG-1/result.json
+fi
+-- agent/ENG-2.plan --
+if grep -q 'The second one' specs/ENG-2/comments.md; then
+  printf '# Spec\n' > specs/ENG-2/spec.md
+  printf '{"verdict": "pass", "summary": "planned"}' > specs/ENG-2/result.json
+else
+  printf '{"verdict": "needs_input", "summary": "Which one?"}' > specs/ENG-2/result.json
+fi
+-- agent/ENG-3.plan --
+printf '# Spec\n' > specs/ENG-3/spec.md
+printf 'changed\n' >> ../../repos/app/README.md
+printf '{"verdict": "pass", "summary": "planned"}' > specs/ENG-3/result.json
+-- agent/ENG-4.plan --
+true
+-- agent/ENG-4.plan.2 --
+printf '{"verdict": "pass", "summary": "x", "actions": [{"type": "review", "repo": "app"}]}' > specs/ENG-4/result.json
+-- agent/ENG-5.plan --
+exit 3
+-- agent/ENG-6.plan --
+true
+-- agent/ENG-7.plan --
+printf 'a draft\n' > specs/ENG-7/draft.md
+while [ -e "$ws/hold" ]; do sleep 0.1; done
+printf '# Spec\n' > specs/ENG-7/spec.md
+printf '{"verdict": "pass", "summary": "planned"}' > specs/ENG-7/result.json
+-- agent/ENG-8.plan --
+while [ -e "$ws/hold" ]; do sleep 0.1; done
+-- ws/hold.txt --
+-- want/planner --
+./.claude/settings.json
+./.specify/feature.json
+./specs/ENG-1/board.md
+./specs/ENG-1/comments.md
+./specs/ENG-1/issue.md
+-- want/plan_reviewer --
+./.claude/settings.json
+./.specify/feature.json
+./specs/ENG-1/issue.md
+./specs/ENG-1/plan.md
+./specs/ENG-1/spec.md
+-- fake/tracker/opstruss.plugin.yaml --
+name: tracker
+description: The unit tracker, as the fake services play it
+opstruss: "1.0"
+inputs:
+  config: {type: object, required: true}
+  credentials: {type: object, sensitive: true, default: {}}
+outputs:
+  digest: {type: string}
+  team: {type: string}
+  states: {type: object}
+  groups: {type: object}
+  labels: {type: object}
+  teams: {type: array, items: {type: string}}
+tasks:
+  up:
+    run: [fake-services, up, tracker]
+-- fake/repo/opstruss.plugin.yaml --
+name: repo
+description: The unit repo, as the fake services play it
+opstruss: "1.0"
+inputs:
+  name: {type: string, required: true}
+  config: {type: object, required: true}
+  root: {type: string, required: true}
+  credentials: {type: object, sensitive: true, default: {}}
+outputs:
+  digest: {type: string}
+  path: {type: string}
+  default_branch: {type: string}
+  visibility: {type: string}
+tasks:
+  up:
+    run: [fake-services, up, repo]
+-- fake/identity/opstruss.plugin.yaml --
+name: identity
+description: The unit identity, as the fake services play it
+opstruss: "1.0"
+inputs:
+  name: {type: string, required: true}
+  config: {type: object, required: true}
+  credentials: {type: object, sensitive: true, default: {}}
+outputs:
+  digest: {type: string}
+  login: {type: string}
+tasks:
+  up:
+    run: [fake-services, up, identity]
+-- fake/skill/opstruss.plugin.yaml --
+name: skill
+description: The unit skill, as the fake services play it
+opstruss: "1.0"
+inputs:
+  config: {type: object, required: true}
+  root: {type: string, required: true}
+outputs:
+  digest: {type: string}
+  version: {type: string}
+tasks:
+  up:
+    run: [fake-services, up, skill]

@@ -64,6 +64,9 @@ func find(t *testing.T, acts []Action, issue string, kind Kind) Action {
 	return Action{}
 }
 
+// told is the mark of an issue that stopped, and says so.
+func told(key string) Stopped { return Stopped{V: 1, Issue: key, Told: true} }
+
 func claim(stage, state, run string) Claim {
 	return Claim{V: MemoryVersion, Stage: stage, Workflow: "builtin", Attempt: 1, Run: run, State: state, Started: now.Add(-time.Hour), Worker: "ctx_1"}
 }
@@ -196,6 +199,14 @@ func TestTable(t *testing.T) {
 			in.Folders["ENG-1"], in.Folders["ENG-2"] = true, true
 			return in
 		}, []string{"cleanup:ENG-1"}},
+		{"6 what kv keeps of an issue without a folder", func(t *testing.T) Input {
+			is := issue("ENG-1", "canceled")
+			is.StateType, is.Flow = "canceled", FlowOff
+			in := input(t, is)
+			in.Records["ENG-1"] = Record{V: 1, Issue: "ENG-1"}
+			in.Stopped["ENG-2"] = Stopped{V: 1, Issue: "ENG-2"}
+			return in
+		}, []string{"cleanup:ENG-1", "cleanup:ENG-2"}},
 		{"6 not the folder of an issue in another project", func(t *testing.T) Input {
 			is := issue("ENG-1", "in_progress")
 			is.Outside = true
@@ -212,9 +223,14 @@ func TestTable(t *testing.T) {
 		}, []string{"release:ENG-1:dev"}},
 		{"7 run again after a stop", func(t *testing.T) Input {
 			in := input(t, issue("ENG-1", "inbox"))
-			in.Stopped["ENG-1"] = Stopped{V: 1, Issue: "ENG-1"}
+			in.Stopped["ENG-1"] = told("ENG-1")
 			return in
 		}, []string{"reinstall:ENG-1", "claim:ENG-1:plan"}},
+		{"7 not while the stop was cut off", func(t *testing.T) Input {
+			in := input(t, issue("ENG-1", "inbox"))
+			in.Stopped["ENG-1"] = Stopped{V: 1, Issue: "ENG-1", Stage: "plan", Reason: "no"}
+			return in
+		}, []string{"stop:ENG-1:plan"}},
 		{"8 a working state without a claim goes on with the last stage", func(t *testing.T) Input {
 			in := input(t, issue("ENG-1", "in_progress"))
 			in.Records["ENG-1"] = Record{V: 1, Stage: "rework", Attempts: map[string]int{"dev": 1, "rework": 2}}
@@ -227,12 +243,12 @@ func TestTable(t *testing.T) {
 			is := issue("ENG-1", "inbox")
 			is.BlockedBy = []string{"ENG-7"}
 			return input(t, is)
-		}, []string{"blocked:ENG-1"}},
+		}, []string{"blocked:ENG-1:plan"}},
 		{"9 blocked in a circle", func(t *testing.T) Input {
 			a, b := issue("ENG-1", "inbox"), issue("ENG-2", "inbox")
 			a.BlockedBy, b.BlockedBy = []string{"ENG-2"}, []string{"ENG-1"}
 			return input(t, a, b)
-		}, []string{"stop:ENG-1", "stop:ENG-2"}},
+		}, []string{"stop:ENG-1:plan", "stop:ENG-2:plan"}},
 		{"10 a queue", func(t *testing.T) Input {
 			return input(t, issue("ENG-1", "inbox"))
 		}, []string{"claim:ENG-1:plan"}},
@@ -303,7 +319,7 @@ func TestResumes(t *testing.T) {
 		t.Errorf("got %+v", a)
 	}
 	// A person who sets run again starts the count over.
-	in.Stopped["ENG-3"] = Stopped{V: 1, Issue: "ENG-3"}
+	in.Stopped["ENG-3"] = told("ENG-3")
 	if a := find(t, Plan(in), "ENG-3", Continue); a.Attempt != 2 || a.Resumes != 0 {
 		t.Errorf("got %+v", a)
 	}
@@ -357,9 +373,28 @@ func TestKeptWorker(t *testing.T) {
 	if a := find(t, Plan(in), "ENG-1", Release); a.Worker != "ctx_1" {
 		t.Errorf("got %+v", a)
 	}
-	in.Stopped["ENG-1"] = Stopped{V: 1, Issue: "ENG-1"}
+	in.Stopped["ENG-1"] = told("ENG-1")
 	if a := find(t, Plan(in), "ENG-1", Release); a.Worker != "" {
 		t.Errorf("got %+v", a)
+	}
+	// So does one that a person set run on again, whose claim is still
+	// there: the next tick starts its counts over.
+	in.Issues[0].Flow = FlowRun
+	if got, want := summary(Plan(in)), []string{"release:ENG-1:dev"}; !slices.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+	// A stop that was cut off goes on, also after the label changed, but
+	// not while the run of the stage lives, which may be at it.
+	in.Stopped["ENG-1"] = Stopped{V: 1, Issue: "ENG-1", Stage: "dev", Reason: "no"}
+	for _, flow := range []string{FlowRun, FlowStopped, FlowOff} {
+		in.Issues[0].Flow = flow
+		if a := find(t, Plan(in), "ENG-1", Stop); a.Reason != "no" || a.Stage != "dev" || a.Worker != "" {
+			t.Errorf("%s: got %+v", flow, a)
+		}
+	}
+	in.Runs["r1"] = RunAlive
+	if got, want := summary(Plan(in)), []string{"leave:ENG-1:dev"}; !slices.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
 	}
 }
 

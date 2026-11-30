@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -131,7 +132,8 @@ func TestTeam(t *testing.T) {
 // TestComplexity keeps every query under what Linear takes, and the query
 // of a tick, which runs 120 times an hour, under a fifth of the quota.
 func TestComplexity(t *testing.T) {
-	for name, q := range map[string]string{"issues": issuesQuery, "relations": relationsQuery} {
+	for name, q := range map[string]string{"issues": issuesQuery, "relations": relationsQuery, "where": whereQuery, "issue": issueQuery, "board": boardQuery,
+		"move": moveMutation, "label": labelMutation, "update": updateCommentMutation, "create": createCommentMutation} {
 		n, err := lineartest.Complexity(q)
 		if err != nil || n > lineartest.MaxComplexity {
 			t.Errorf("%s: %d, %v", name, n, err)
@@ -153,6 +155,167 @@ func TestComplexity(t *testing.T) {
 	}
 	if _, err := lineartest.Complexity(`query Q($n: Int) { user { issues(first: $n) { nodes { id } } } }`); err == nil {
 		t.Error("a first that only a variable gives has no complexity")
+	}
+}
+
+func TestRead(t *testing.T) {
+	ctx := context.Background()
+	at := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
+	tr, s := fake(t, func(d *lineartest.Data) {
+		is := d.Add("ENG-1", "inbox", "flow:run", "type:bug", "backend")
+		is.Title, is.Body, is.Priority = "Empty config panics", "Run it with no file.\n\n> quote", 2
+		for i := range 60 {
+			// The newest comes first from the API.
+			d.Comments = append(d.Comments, &lineartest.Comment{ID: fmt.Sprint("c", i), Issue: "ENG-1", Author: "Ann", Body: fmt.Sprint(i), At: at.Add(-time.Duration(i) * time.Minute)})
+		}
+		d.Comments = append(d.Comments, &lineartest.Comment{ID: "x", Issue: "ENG-2", Body: "other"})
+	})
+	got, err := tr.Read(ctx, "ENG-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Key != "ENG-1" || got.State != "inbox" || got.Flow != core.FlowRun || got.Type != "bug" || got.Priority != 2 || got.Outside ||
+		got.Title != "Empty config panics" || !strings.Contains(got.Body, "> quote") || got.URL == "" {
+		t.Errorf("got %+v", got)
+	}
+	if len(got.Comments) != 60 || got.Comments[0].Body != "59" || got.Comments[59] != (core.Comment{ID: "c0", Author: "Ann", Body: "0", At: at}) {
+		t.Errorf("%d comments, from %+v", len(got.Comments), got.Comments[0])
+	}
+	tr.Project = "Billing"
+	if got, err := tr.Read(ctx, "ENG-1"); err != nil || !got.Outside {
+		t.Errorf("%+v, %v", got.Issue, err)
+	}
+	s.Edit(func(d *lineartest.Data) { d.Team.ID = "team-ops" })
+	if _, err := tr.Read(ctx, "ENG-1"); err == nil || !strings.Contains(err.Error(), "another team") {
+		t.Errorf("got %v", err)
+	}
+	if _, err := tr.Read(ctx, "ENG-9"); err == nil {
+		t.Error("an issue that is not there was read")
+	}
+}
+
+func TestBoard(t *testing.T) {
+	tr, _ := fake(t, func(d *lineartest.Data) {
+		for i := range 60 {
+			d.Add(fmt.Sprintf("ENG-%d", i+1), "todo")
+		}
+		is := d.Issue("ENG-3")
+		is.Title, is.State, is.BlockedBy, is.Labels = "A thing", "state-in_progress", []string{"ENG-2"}, []string{d.LabelID("flow:stopped"), d.LabelID("type:bug")}
+		d.Issue("ENG-5").State = "state-done"
+		d.Issue("ENG-6").Project = "Billing"
+	})
+	got, err := tr.Board(context.Background())
+	if err != nil || len(got) != 59 || got[1].Key != "ENG-2" {
+		t.Fatalf("%d issues, %v", len(got), err)
+	}
+	if want := (core.BoardIssue{Key: "ENG-3", Title: "A thing", State: "in_progress", Flow: core.FlowStopped, BlockedBy: []string{"ENG-2"}}); !reflect.DeepEqual(got[2], want) {
+		t.Errorf("got %+v", got[2])
+	}
+	tr.Project = "Billing"
+	if got, err := tr.Board(context.Background()); err != nil || len(got) != 1 || got[0].Key != "ENG-6" {
+		t.Errorf("got %+v, %v", got, err)
+	}
+}
+
+func TestMove(t *testing.T) {
+	ctx := context.Background()
+	tr, s := fake(t, func(d *lineartest.Data) { d.Add("ENG-1", "inbox", "flow:run") })
+	state := func() (name string) {
+		s.Edit(func(d *lineartest.Data) { name = d.StateName(d.Issue("ENG-1")) })
+		return name
+	}
+	for range 2 {
+		// The second finds the issue there already.
+		if moved, err := tr.Move(ctx, "ENG-1", "inbox", "in_progress"); err != nil || !moved || state() != "in_progress" {
+			t.Errorf("%v, %v: in %s", moved, err, state())
+		}
+	}
+	// A person moved it.
+	if moved, err := tr.Move(ctx, "ENG-1", "inbox", "done"); err != nil || moved || state() != "in_progress" {
+		t.Errorf("%v, %v: in %s", moved, err, state())
+	}
+	if _, err := tr.Move(ctx, "ENG-1", "in_progress", "qa"); err == nil || !strings.Contains(err.Error(), `no state "qa"`) {
+		t.Errorf("got %v", err)
+	}
+	if _, err := tr.Move(ctx, "ENG-9", "inbox", "done"); err == nil {
+		t.Error("an issue that is not there moved")
+	}
+}
+
+func TestStop(t *testing.T) {
+	ctx := context.Background()
+	tr, s := fake(t, func(d *lineartest.Data) {
+		d.Add("ENG-1", "inbox", "flow:run", "type:bug", "backend")
+		d.Add("ENG-2", "inbox", "type:bug")
+	})
+	labels := func(key string) (names []string) {
+		s.Edit(func(d *lineartest.Data) { names = d.LabelNames(d.Issue(key)) })
+		return names
+	}
+	for range 2 {
+		if err := tr.Stop(ctx, "ENG-1"); err != nil || !slices.Equal(labels("ENG-1"), []string{"backend", "flow:stopped", "type:bug"}) {
+			t.Errorf("%v: %v", err, labels("ENG-1"))
+		}
+	}
+	// A person took the issue out of the flow: it stays out.
+	if err := tr.Stop(ctx, "ENG-2"); err != nil || !slices.Equal(labels("ENG-2"), []string{"type:bug"}) {
+		t.Errorf("%v: %v", err, labels("ENG-2"))
+	}
+	// An answer that changed nothing is not a stop.
+	s.Edit(func(d *lineartest.Data) { d.Issue("ENG-2").Labels = []string{d.LabelID("flow:run")} })
+	s.Fail(lineartest.Failure{Status: 200, Body: `{"data":{"issue":{"state":{"id":"x"},"labels":{"nodes":[{"id":"label-flow-run"}]}}}}`},
+		lineartest.Failure{Status: 200, Body: `{"data":{"issueUpdate":{"success":true,"issue":{"labels":{"nodes":[{"id":"label-flow-run"}]}}}}}`})
+	if err := tr.Stop(ctx, "ENG-2"); err == nil || !strings.Contains(err.Error(), "in the group flow did not change") {
+		t.Errorf("got %v", err)
+	}
+}
+
+func TestSetType(t *testing.T) {
+	ctx := context.Background()
+	tr, s := fake(t, func(d *lineartest.Data) {
+		d.Add("ENG-1", "inbox", "flow:run", "backend")
+		d.Add("ENG-2", "inbox", "type:docs")
+	})
+	tr.Applied.Labels[tracker.GroupType]["bug"] = "label-type-bug"
+	s.Edit(func(d *lineartest.Data) { d.LabelID("type:bug") })
+	labels := func(key string) (names []string) {
+		s.Edit(func(d *lineartest.Data) { names = d.LabelNames(d.Issue(key)) })
+		return names
+	}
+	for range 2 {
+		if err := tr.SetType(ctx, "ENG-1", "bug"); err != nil || !slices.Equal(labels("ENG-1"), []string{"backend", "flow:run", "type:bug"}) {
+			t.Errorf("%v: %v", err, labels("ENG-1"))
+		}
+	}
+	if err := tr.SetType(ctx, "ENG-2", "bug"); err != nil || !slices.Equal(labels("ENG-2"), []string{"type:docs"}) {
+		t.Errorf("%v: %v", err, labels("ENG-2"))
+	}
+	if err := tr.SetType(ctx, "ENG-1", "story"); err == nil || !strings.Contains(err.Error(), "no label for the type story") {
+		t.Errorf("got %v", err)
+	}
+}
+
+func TestComment(t *testing.T) {
+	ctx := context.Background()
+	tr, s := fake(t, func(d *lineartest.Data) { d.Add("ENG-1", "inbox") })
+	id := core.CommentID("ENG-1", "status")
+	for i, body := range []string{"one", "two", "two"} {
+		if err := tr.Comment(ctx, "ENG-1", id, body); err != nil {
+			t.Fatal(err)
+		}
+		s.Edit(func(d *lineartest.Data) {
+			if c := d.CommentsOf("ENG-1"); len(c) != 1 || c[0].ID != id || c[0].Body != body || c[0].Edits != i {
+				t.Errorf("%s: %+v", body, c[0])
+			}
+		})
+	}
+	if err := tr.Comment(ctx, "ENG-9", core.CommentID("ENG-9", "status"), "x"); err == nil || !strings.Contains(err.Error(), "Issue ENG-9") {
+		t.Errorf("got %v", err)
+	}
+	s.Fail(lineartest.Limited(60))
+	n := len(s.Requests())
+	if err := tr.Comment(ctx, "ENG-1", id, "x"); !errors.Is(err, ErrRateLimited) || len(s.Requests()) != n+1 {
+		t.Errorf("got %v after %d requests", err, len(s.Requests())-n)
 	}
 }
 

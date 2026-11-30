@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/opstruss/flow/internal/tracker"
 )
@@ -29,6 +30,8 @@ type Data struct {
 	Groups []Label  `json:"groups"`
 	Labels []Label  `json:"labels"`
 	Issues []*Issue `json:"issues"`
+	// Comments are the comments of every issue, in the order they came.
+	Comments []*Comment `json:"comments"`
 	// Failures are the answers in place of the next ones, one each.
 	Failures []Failure `json:"failures,omitempty"`
 }
@@ -66,6 +69,20 @@ type Issue struct {
 	BlockedBy []string `json:"blocked_by"`
 	Related   []string `json:"related"`
 	Archived  bool     `json:"archived"`
+	Title     string   `json:"title"`
+	Body      string   `json:"body"`
+}
+
+// Comment is a comment on an issue.
+type Comment struct {
+	ID    string `json:"id"`
+	Issue string `json:"issue"`
+	Body  string `json:"body"`
+	// Author is who wrote it: the owner of the key without a name.
+	Author string    `json:"author"`
+	At     time.Time `json:"at"`
+	// Edits counts how often it was given another body.
+	Edits int `json:"edits"`
 }
 
 // Request is a request that the fake got.
@@ -141,6 +158,48 @@ func (d *Data) Issue(key string) *Issue {
 		}
 	}
 	return nil
+}
+
+// CommentsOf are the comments on the issue with the key.
+func (d *Data) CommentsOf(key string) []*Comment {
+	var out []*Comment
+	for _, c := range d.Comments {
+		if c.Issue == key {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// StateName is the name of the state that an issue is in.
+func (d *Data) StateName(is *Issue) string {
+	for _, st := range d.States {
+		if st.ID == is.State {
+			return st.Name
+		}
+	}
+	return ""
+}
+
+// LabelNames are the labels of an issue, as flow:run.
+func (d *Data) LabelNames(is *Issue) []string {
+	var out []string
+	for _, id := range is.Labels {
+		for _, l := range d.Labels {
+			if l.ID != id {
+				continue
+			}
+			name := l.Name
+			for _, g := range d.Groups {
+				if g.ID == l.Group {
+					name = g.Name + ":" + name
+				}
+			}
+			out = append(out, name)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 // Add adds an issue with the labels in the state, all by their names: a
@@ -278,14 +337,125 @@ var handlers = map[string]func(d *Data, vars map[string]any) (any, error){
 		page := page(found, vars["after"], 50)
 		return map[string]any{"team": map[string]any{"key": d.Team.Key, "issues": page}}, nil
 	},
+	"Issue": func(d *Data, vars map[string]any) (any, error) {
+		is, err := d.issueOf(vars)
+		if err != nil {
+			return nil, err
+		}
+		var comments []any
+		for _, c := range d.CommentsOf(is.Key) {
+			author := c.Author
+			if author == "" {
+				author = "Owner of the key"
+			}
+			comments = append(comments, map[string]any{"id": c.ID, "body": c.Body, "createdAt": c.At, "user": map[string]any{"name": author}, "botActor": nil, "parent": nil})
+		}
+		n := d.node(is, texts(vars["groups"]))
+		n["title"], n["description"], n["url"] = is.Title, is.Body, "https://linear.app/acme/issue/"+is.Key
+		n["team"] = map[string]any{"id": d.Team.ID}
+		n["comments"] = page(comments, vars["after"], 50)
+		return map[string]any{"issue": n}, nil
+	},
+	"Board": func(d *Data, vars map[string]any) (any, error) {
+		if vars["team"] != d.Team.ID {
+			return nil, fmt.Errorf("no team %v", vars["team"])
+		}
+		closed := texts(at(vars["filter"], "state", "type", "nin"))
+		project := at(vars["filter"], "project", "name", "eq")
+		var found []any
+		for _, is := range d.Issues {
+			if is.Archived || slices.Contains(closed, d.stateType(is.State)) || project != nil && project != is.Project {
+				continue
+			}
+			n := d.node(is, texts(vars["groups"]))
+			n["title"] = is.Title
+			found = append(found, n)
+		}
+		return map[string]any{"team": map[string]any{"issues": page(found, vars["after"], 50)}}, nil
+	},
+	"Where": func(d *Data, vars map[string]any) (any, error) {
+		is, err := d.issueOf(vars)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"issue": map[string]any{"state": map[string]any{"id": is.State}, "labels": d.labelIDs(is, texts(vars["groups"]))}}, nil
+	},
+	"Move": func(d *Data, vars map[string]any) (any, error) {
+		is, err := d.issueOf(vars)
+		if err != nil {
+			return nil, err
+		}
+		state, _ := vars["state"].(string)
+		if !slices.ContainsFunc(d.States, func(st State) bool { return st.ID == state }) {
+			return nil, fmt.Errorf("no state %s", state)
+		}
+		is.State = state
+		return map[string]any{"issueUpdate": map[string]any{"success": true}}, nil
+	},
+	"Label": func(d *Data, vars map[string]any) (any, error) {
+		is, err := d.issueOf(vars)
+		if err != nil {
+			return nil, err
+		}
+		remove, add := texts(vars["remove"]), texts(vars["add"])
+		is.Labels = append(slices.DeleteFunc(slices.Clone(is.Labels), func(l string) bool {
+			return slices.Contains(remove, l) || slices.Contains(add, l)
+		}), add...)
+		return map[string]any{"issueUpdate": map[string]any{"success": true,
+			"issue": map[string]any{"labels": d.labelIDs(is, texts(vars["groups"]))}}}, nil
+	},
+	"UpdateComment": func(d *Data, vars map[string]any) (any, error) {
+		for _, c := range d.Comments {
+			if c.ID == vars["id"] {
+				c.Body, _ = vars["body"].(string)
+				c.Edits++
+				return map[string]any{"commentUpdate": map[string]any{"success": true}}, nil
+			}
+		}
+		return nil, fmt.Errorf("no comment %v", vars["id"])
+	},
+	"CreateComment": func(d *Data, vars map[string]any) (any, error) {
+		is, err := d.issueOf(vars)
+		if err != nil {
+			return nil, err
+		}
+		id, _ := vars["id"].(string)
+		body, _ := vars["body"].(string)
+		if slices.ContainsFunc(d.Comments, func(c *Comment) bool { return c.ID == id }) {
+			return nil, fmt.Errorf("a comment %s is there", id)
+		}
+		d.Comments = append(d.Comments, &Comment{ID: id, Issue: is.Key, Body: body, At: time.Now().UTC()})
+		return map[string]any{"commentCreate": map[string]any{"success": true}}, nil
+	},
 	"Relations": func(d *Data, vars map[string]any) (any, error) {
-		key, _ := vars["issue"].(string)
-		is := d.Issue(key)
-		if is == nil {
-			return nil, fmt.Errorf("no issue %s", key)
+		is, err := d.issueOf(vars)
+		if err != nil {
+			return nil, err
 		}
 		return map[string]any{"issue": map[string]any{"inverseRelations": page(d.relations(is), vars["after"], 50)}}, nil
 	},
+}
+
+// issueOf is the issue that the variables name.
+func (d *Data) issueOf(vars map[string]any) (*Issue, error) {
+	key, _ := vars["issue"].(string)
+	if is := d.Issue(key); is != nil {
+		return is, nil
+	}
+	return nil, fmt.Errorf("no issue: Issue %s", key)
+}
+
+// labelIDs are the labels of an issue in the groups, as a connection.
+func (d *Data) labelIDs(is *Issue, groups []string) map[string]any {
+	nodes := []any{}
+	for _, id := range is.Labels {
+		for _, l := range d.Labels {
+			if l.ID == id && slices.Contains(groups, l.Group) {
+				nodes = append(nodes, map[string]any{"id": id})
+			}
+		}
+	}
+	return map[string]any{"nodes": nodes}
 }
 
 // matches reports whether an issue matches a filter of the shapes that

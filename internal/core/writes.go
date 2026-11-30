@@ -2,7 +2,9 @@ package core
 
 import (
 	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"maps"
+	"slices"
 )
 
 // Writes is what the component does after a tick of dispatch, by the name
@@ -18,6 +20,14 @@ type Writes struct {
 	Reinstall map[string]ReinstallIssue `json:"reinstall"`
 	// Start are the stages to start.
 	Start map[string]StartStage `json:"start"`
+	// Stop are the issues that stop.
+	Stop map[string]StopIssue `json:"stop"`
+	// Move are the issues that go to the state otherwise.
+	Move map[string]MoveIssue `json:"move"`
+	// Block are the issues whose blockers changed.
+	Block map[string]BlockIssue `json:"block"`
+	// Forget are the issues of which only kv keeps something, to remove.
+	Forget map[string]ForgetIssue `json:"forget"`
 }
 
 // CancelRun is a run to cancel while its claim stays as it is.
@@ -47,10 +57,46 @@ type StartStage struct {
 	Before jsontext.Value `json:"before"`
 }
 
+// StopIssue is the mark of a stop to write in place of Before, which the
+// issue is told of, and the claim to drop, or null.
+type StopIssue struct {
+	Issue   string         `json:"issue"`
+	Stopped jsontext.Value `json:"stopped"`
+	Before  jsontext.Value `json:"before"`
+	Claim   jsontext.Value `json:"claim"`
+	Worker  string         `json:"worker"`
+}
+
+// MoveIssue is an issue to move, with comments that say why.
+type MoveIssue struct {
+	Issue string `json:"issue"`
+	From  string `json:"from"`
+	To    string `json:"to"`
+	Posts []Post `json:"posts"`
+}
+
+// BlockIssue is an issue whose status names its blockers, and the record
+// to write in place of Before.
+type BlockIssue struct {
+	Issue    string         `json:"issue"`
+	Stage    string         `json:"stage"`
+	Blockers []string       `json:"blockers"`
+	Record   Record         `json:"record"`
+	Before   jsontext.Value `json:"before"`
+}
+
+// ForgetIssue is what kv holds of an issue to remove, or null.
+type ForgetIssue struct {
+	Record  jsontext.Value `json:"record"`
+	Stopped jsontext.Value `json:"stopped"`
+}
+
 // WritesOf gives what the component writes for the actions of a tick, from
 // what dispatch read, with kv as the component gave it.
 func WritesOf(in Input, kv map[string]jsontext.Value, acts []Action) Writes {
-	w := Writes{Cancel: map[string]CancelRun{}, End: map[string]EndClaim{}, Reinstall: map[string]ReinstallIssue{}, Start: map[string]StartStage{}}
+	w := Writes{Cancel: map[string]CancelRun{}, End: map[string]EndClaim{}, Reinstall: map[string]ReinstallIssue{},
+		Start: map[string]StartStage{}, Stop: map[string]StopIssue{}, Move: map[string]MoveIssue{},
+		Block: map[string]BlockIssue{}, Forget: map[string]ForgetIssue{}}
 	held := func(prefix, name string) jsontext.Value {
 		if v := kv[prefix+name]; len(v) > 0 {
 			return v
@@ -66,12 +112,50 @@ func WritesOf(in Input, kv map[string]jsontext.Value, acts []Action) Writes {
 			w.End[name] = EndClaim{Claim: held(ClaimKey, name), Worker: a.Worker}
 		case Reinstall:
 			w.Reinstall[name] = ReinstallIssue{Record: in.reinstalled(a.Issue), Before: held(RecordKey, name), Stopped: held(StoppedKey, name)}
+		case Stop:
+			st := StopIssue{Issue: a.Issue, Before: held(StoppedKey, name), Claim: held(ClaimKey, name), Worker: a.Worker}
+			if mark, ok := in.Stopped[a.Issue]; ok && !mark.Told {
+				st.Stopped = st.Before
+			} else {
+				if _, again := w.Reinstall[name]; again {
+					st.Before = jsontext.Value("null")
+				}
+				st.Stopped = value(Stopped{V: MemoryVersion, Issue: a.Issue, Stage: a.Stage, Reason: a.Reason, Run: in.Run, At: in.Now})
+			}
+			w.Stop[name] = st
+		case Otherwise:
+			// A stage that a new attempt sends back says so again.
+			w.Move[name] = MoveIssue{Issue: a.Issue, From: a.State, To: a.To, Posts: []Post{
+				Note(a.Issue, "otherwise "+a.Stage+" "+string(value(in.Records[a.Issue].Attempts)), a.Stage, a.Reason)}}
+		case Blocked:
+			r := in.Records[a.Issue]
+			_, again := w.Reinstall[name]
+			if again || slices.Equal(r.Blockers, a.Blockers) {
+				// One record is written once a tick.
+				continue
+			}
+			r.V, r.Issue, r.Blockers = MemoryVersion, a.Issue, a.Blockers
+			w.Block[name] = BlockIssue{Issue: a.Issue, Stage: a.Stage, Blockers: a.Blockers, Record: r, Before: held(RecordKey, name)}
+		case Cleanup:
+			if !in.Folders[a.Issue] {
+				w.Forget[name] = ForgetIssue{Record: held(RecordKey, name), Stopped: held(StoppedKey, name)}
+			}
 		case NewClaim, Continue, Resume:
 			w.Start[name] = StartStage{Before: held(ClaimKey, name), Claim: Claim{V: MemoryVersion, Issue: a.Issue, Stage: a.Stage,
 				Workflow: a.Workflow, Attempt: a.Attempt, Settings: a.Settings, State: a.State, Started: in.Now, Resumes: a.Resumes}}
 		}
 	}
 	return w
+}
+
+// value is v as kv holds it.
+func value(v any) jsontext.Value {
+	b, err := json.Marshal(v, json.Deterministic(true))
+	if err != nil {
+		// Only types of this package come here, which marshal.
+		panic(err)
+	}
+	return b
 }
 
 // reinstalled is the record of an issue that a person set run on again:
