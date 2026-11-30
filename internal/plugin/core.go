@@ -15,6 +15,7 @@ import (
 	"github.com/opstruss/flow/internal/core"
 	"github.com/opstruss/flow/internal/tracker"
 	"github.com/opstruss/flow/internal/tracker/linear"
+	"github.com/opstruss/flow/internal/workspace"
 )
 
 // The tasks of the plugin core.
@@ -33,9 +34,11 @@ type applied struct {
 	Skill      appliedPart
 }
 
-// appliedPart is what dispatch reads of the outputs of a setup unit.
+// appliedPart is what dispatch reads of the outputs of a setup unit: Login
+// is of an identity.
 type appliedPart struct {
 	Digest string `json:"digest"`
+	Login  string `json:"login"`
 }
 
 // stale names the parts of the file that differ from what opstruss up
@@ -153,7 +156,10 @@ func coreDispatch(c *Call) error {
 	if err != nil {
 		return err
 	}
-	input.Stale = a.stale(cfg)
+	input.Stale, input.Logins = a.stale(cfg), map[string]string{}
+	for name, id := range a.Identities {
+		input.Logins[name] = id.Login
+	}
 	acts := core.Plan(input)
 	for _, a := range acts {
 		c.logf("%s", a)
@@ -178,6 +184,15 @@ func readTick(ctx context.Context, cfg *config.Config, tr tracker.Tracker, root,
 			return in, err
 		}
 		break
+	}
+	for issue, cl := range in.Claims {
+		// A run that ended while it finished its stage kept why.
+		if cl.Cut == "" && in.Runs[cl.Run] == core.RunDead {
+			if e, ok := endingOf(workspace.Dirs{Root: root, Work: work}, issue, cl.Run); ok {
+				cl.Cut = e.text()
+				in.Claims[issue] = cl
+			}
+		}
 	}
 	in.Issues, err = tr.Issues(ctx, in.Kept())
 	return in, err

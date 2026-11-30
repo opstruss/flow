@@ -26,6 +26,9 @@ type Workflow struct {
 	Steps []WorkStep `json:"steps"`
 	// Check is true when the checks of the repositories come after them.
 	Check bool `json:"check"`
+	// Merge is true for a stage that merges: the steps are those for a
+	// conflict, when there is one.
+	Merge bool `json:"merge"`
 }
 
 // WorkflowInput is what the built-in workflow of a stage depends on.
@@ -71,7 +74,13 @@ func BuiltIn(in WorkflowInput) (Workflow, error) {
 	one := func(s WorkStep) Workflow { return Workflow{Steps: []WorkStep{s}, Check: role.Code == "write"} }
 	switch {
 	case st.Kind == "merge":
-		return Workflow{}, fmt.Errorf("the stage %s merges, which this version does not do yet", st.Name)
+		name := "resolve"
+		if in.Prompts(st.Name) {
+			name = st.Name
+		}
+		w := one(prompt("resolve", name))
+		w.Merge = true
+		return w, nil
 	case in.Prompts(st.Name):
 		return one(prompt(st.Name, st.Name)), nil
 	case st.SettingsName() == "plan" && in.Planned:

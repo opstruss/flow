@@ -39,8 +39,11 @@ type Brief struct {
 	Planning bool
 	Types    []string
 	Change   *BriefChange
-	// Comment is true for a role that may ask for a comment.
-	Comment   bool
+	// Comment is true for a role that may ask for a comment, and Reply for one
+	// that may answer threads of findings.
+	Comment, Reply bool
+	// Reviews are the repositories whose pull requests the role reviews.
+	Reviews   []string
 	Languages []BriefLanguage
 	// Files are what the step must leave in Docs.
 	Files     []string
@@ -59,7 +62,12 @@ type Brief struct {
 // BriefChange is what a step proposes for what is published.
 type BriefChange struct {
 	SlugMost, SubjectMax int
-	Patterns             []BriefPattern
+	// Named is true for an issue whose branch has its name already.
+	Named    bool
+	Patterns []BriefPattern
+	// Pulls and Commits are the documents with the templates of pull requests
+	// and commits.
+	Pulls, Commits []BriefPattern
 }
 
 // BriefPattern is how a repository writes its subjects.
@@ -73,7 +81,10 @@ type BriefFile struct{ Path, What string }
 
 // BriefRepo is a repository.
 type BriefRepo struct {
-	Name, Dir, Base, Check, Setup string
+	Name, Dir, Check, Setup string
+	// Base is the branch that changes go to, and Branch that of the issue,
+	// or "" for one that it has not.
+	Base, Branch string
 	// Out is true for one that is not in the scope of the plan.
 	Out bool
 }

@@ -1,0 +1,16 @@
+name: tracker
+description: The unit tracker, as the fake services play it
+opstruss: "1.0"
+inputs:
+  config: {type: object, required: true}
+  credentials: {type: object, sensitive: true, default: {}}
+outputs:
+  digest: {type: string}
+  team: {type: string}
+  states: {type: object}
+  groups: {type: object}
+  labels: {type: object}
+  teams: {type: array, items: {type: string}}
+tasks:
+  up:
+    run: [fake-services, up, tracker]

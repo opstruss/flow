@@ -26,6 +26,7 @@ tasks:
       stop: {type: object, description: 'The issues that stop: issue, stopped, before, claim, and the worker to let go'}
       move: {type: object, description: 'The issues to send back: issue, from, to, and posts'}
       block: {type: object, description: 'The issues whose blockers changed: issue, stage, blockers, record, and before'}
+      cleanup: {type: object, description: 'The issues with a folder to remove: issue, record, and stopped'}
       forget: {type: object, description: 'The issues of which only kv keeps something: record and stopped'}
       wait: {type: string, description: 'How long the tracker asked to wait, as 5m0s, or nothing'}
     run: [opstruss-flow, plugin, --catalog, 0.0.1-dev, core, dispatch]
@@ -79,6 +80,7 @@ tasks:
       from: {type: string, description: 'The state that the issue is in'}
       to: {type: string, description: 'The working state, or nothing'}
       working: {type: boolean, description: 'Whether a worker may be in the folder of the issue'}
+      checks: {type: boolean, description: 'Whether the stage waits for the checks of the pull requests'}
       record: {type: object, description: 'The record to write in place of before'}
       before: {type: object}
       facts: {type: object, description: 'What the status of the issue says'}
@@ -91,6 +93,9 @@ tasks:
       claim: {type: object, required: true, description: 'kv claim-<issue>'}
       record: {type: object, description: 'kv issue-<issue>'}
       steps: {type: object, default: {}, description: 'kv step-<issue>-*'}
+      rejected: {type: string, default: '', description: 'Why the stage rejects its issue without an agent, or nothing'}
+      identities: {type: object, default: {}, description: 'The outputs of the unit identity, by the name of the identity'}
+      branches: {type: object, default: {}, description: 'The default branch of each repository'}
       config: {type: object, required: true, description: 'opstruss-flow.yaml, as fromYAML reads it'}
       root: {type: string, required: true, description: 'The directory of the workspace'}
       credentials: {type: object, sensitive: true, default: {}, description: 'The value of each secret that opstruss-flow.yaml names'}
@@ -107,6 +112,7 @@ tasks:
     outputs:
       steps: {type: array, items: {type: object}, description: 'Each step: id, skill, prompt, files, and result'}
       check: {type: boolean, description: 'Whether the checks of the repositories come after them'}
+      merge: {type: boolean, description: 'Whether the stage merges, and the steps are for a conflict'}
     run: [opstruss-flow, plugin, --catalog, 0.0.1-dev, core, builtin]
   finish:
     description: 'Checks what a stage left, takes what it wrote, and decides where its issue goes'
@@ -118,12 +124,14 @@ tasks:
       stopped: {type: object, description: 'kv stopped-<issue>'}
       steps: {type: object, default: {}, description: 'kv step-<issue>-*'}
       outcome: {type: string, required: true, description: 'How the block of the stage ended'}
+      identities: {type: object, default: {}, description: 'The outputs of the unit identity, by the name of the identity'}
+      branches: {type: object, default: {}, description: 'The default branch of each repository'}
       config: {type: object, required: true, description: 'opstruss-flow.yaml, as fromYAML reads it'}
       root: {type: string, required: true, description: 'The directory of the workspace'}
       credentials: {type: object, sensitive: true, default: {}, description: 'The value of each secret that opstruss-flow.yaml names'}
       tracker: {type: object, required: true, description: 'The outputs of the unit tracker'}
     outputs:
-      end: {type: string, description: 'leave, stop, or move'}
+      end: {type: string, description: 'leave, stop, move, or again'}
       stopped: {type: object, description: 'The mark of a stop to write in place of mark'}
       mark: {type: object}
       keep: {type: boolean, description: 'Whether the worker waits for an answer'}
@@ -134,7 +142,29 @@ tasks:
       record: {type: object, description: 'The record to write in place of before'}
       before: {type: object}
       facts: {type: object, description: 'What the status of the issue says'}
+      publish: {type: boolean, description: 'Whether work is published first'}
+      work: {type: object, description: 'What is published: publications and reviews, by the repository, and replies'}
+      named: {type: object, description: 'The record with the names of what is published, to write in place of before'}
+      again: {type: object, description: 'The step that goes on: key, step, before, and why, as cut'}
     run: [opstruss-flow, plugin, --catalog, 0.0.1-dev, core, finish]
+  published:
+    description: 'Takes what was published into the record of its issue, and stops an issue whose publication was refused'
+    inputs:
+      issue: {type: string, required: true, description: 'The key of the issue, as ENG-12'}
+      stage: {type: string, required: true, description: 'The name of the stage in stages'}
+      claim: {type: object, required: true, description: 'kv claim-<issue>'}
+      record: {type: object, description: 'kv issue-<issue>'}
+      end: {type: object, required: true, description: 'The outputs of finish'}
+      pushed: {type: object, default: {}, description: 'The outputs of git publish, by the repository'}
+      pulls: {type: object, default: {}, description: 'The outputs of forge pull, by the repository'}
+      reviews: {type: object, default: {}, description: 'The outputs of forge review, by the repository'}
+      config: {type: object, required: true, description: 'opstruss-flow.yaml, as fromYAML reads it'}
+      root: {type: string, required: true, description: 'The directory of the workspace'}
+    outputs:
+      record: {type: object, description: 'The record to write in place of before'}
+      before: {type: object}
+      end: {type: object, description: 'How the stage ends, as the outputs of finish'}
+    run: [opstruss-flow, plugin, --catalog, 0.0.1-dev, core, published]
   step:
     description: 'Makes the folder of the role ready for a step of an agent, and says how it starts, unless it is done'
     inputs:
@@ -220,14 +250,39 @@ tasks:
       left: {type: integer}
       progress: {type: boolean}
     run: [opstruss-flow, plugin, --catalog, 0.0.1-dev, core, tasks-left]
+  folders:
+    description: 'Gives the folders of the roles of an issue, which the runner knows'
+    inputs:
+      issue: {type: string, required: true, description: 'The key of the issue, as ENG-12'}
+      config: {type: object, required: true, description: 'opstruss-flow.yaml, as fromYAML reads it'}
+      root: {type: string, required: true, description: 'The directory of the workspace'}
+    outputs:
+      folders: {type: array, items: {type: string}}
+    run: [opstruss-flow, plugin, --catalog, 0.0.1-dev, core, folders]
+  remove:
+    description: 'Removes the folder of an issue that is over, and archives its record'
+    inputs:
+      issue: {type: string, required: true, description: 'The key of the issue, as ENG-12'}
+      config: {type: object, required: true, description: 'opstruss-flow.yaml, as fromYAML reads it'}
+      root: {type: string, required: true, description: 'The directory of the workspace'}
+    run: [opstruss-flow, plugin, --catalog, 0.0.1-dev, core, remove]
   git:
     description: 'Changes the refs or the worktrees of one clone'
     inputs:
       repo: {type: string, required: true, description: 'The key of the repository in repos'}
-      op: {type: string, required: true, description: 'What to change: worktree'}
+      op: {type: string, required: true, description: 'What to change: worktree, publish, or remove'}
       issue: {type: string, required: true, description: 'The issue that the change is for'}
       default_branch: {type: string, default: '', description: 'The default branch of the repository, for one without base'}
+      publication: {type: object, description: 'What publish commits and pushes'}
+      claim: {type: object, description: 'kv claim-<issue>, for publish'}
+      record: {type: object, description: 'kv issue-<issue>'}
+      identities: {type: object, default: {}, description: 'The outputs of the unit identity, by the name of the identity'}
+      tracker: {type: object, default: {}, description: 'The outputs of the unit tracker'}
       config: {type: object, required: true, description: 'opstruss-flow.yaml, as fromYAML reads it'}
       root: {type: string, required: true, description: 'The directory of the workspace'}
       credentials: {type: object, sensitive: true, default: {}, description: 'The value of each secret that opstruss-flow.yaml names'}
+    outputs:
+      head: {type: string, description: 'The commit that publish pushed'}
+      others: {type: integer, description: 'How many commits of others it took in'}
+      refused: {type: string, description: 'Why it pushed nothing, for a person to see to, or nothing'}
     run: [opstruss-flow, plugin, --catalog, 0.0.1-dev, core, git]

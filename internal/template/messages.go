@@ -17,10 +17,13 @@ var messageFS embed.FS
 
 // messageVars are the variables of each message.
 var messageVars = map[string][]string{
-	"status": {"state", "stage", "agent", "step", "blockers", "pulls", "tokens", "run"},
+	"status": {"state", "stage", "agent", "step", "blockers", "pulls", "ignored", "tokens", "run"},
 	"stop":   {"stage", "reason", "label", "tokens", "run"},
 	"note":   {"stage", "text"},
 	"spec":   {"issue", "spec", "plan", "tasks"},
+	"commit": {"title", "prefix", "subject", "body"},
+	"pr":     {"title", "body"},
+	"review": {"body", "findings"},
 }
 
 var variable = regexp.MustCompile(`\{\{\s*([^{}]*?)\s*\}\}`)

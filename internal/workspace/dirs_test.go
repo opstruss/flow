@@ -236,3 +236,23 @@ func TestTreeDigest(t *testing.T) {
 		t.Error("a link")
 	}
 }
+
+func TestArchive(t *testing.T) {
+	d := Dirs{Root: t.TempDir(), Work: t.TempDir()}
+	if err := d.Archive("ENG-1"); err != nil {
+		t.Fatal(err)
+	}
+	for n, want := range []string{"ENG-1", "ENG-1-2", "ENG-1-3"} {
+		put(t, filepath.Join(d.SpecsDir("ENG-1"), "spec.md"), strings.Repeat("x", n+1))
+		if err := d.Archive("ENG-1"); err != nil {
+			t.Fatal(err)
+		}
+		b, err := os.ReadFile(filepath.Join(d.Root, "specs", "archive", want, "spec.md"))
+		if err != nil || len(b) != n+1 {
+			t.Errorf("%s: %s, %v", want, b, err)
+		}
+	}
+	if _, err := os.Stat(d.SpecsDir("ENG-1")); !os.IsNotExist(err) {
+		t.Errorf("the record is there: %v", err)
+	}
+}

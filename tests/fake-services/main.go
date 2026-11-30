@@ -9,6 +9,10 @@
 //	                                            title=<text>, body=<text>, comment=<text>, archived
 //	fake-services show <dir> <key>              an issue: its state, labels, and comments
 //	fake-services limit <dir> <seconds>         the quota of the tracker refuses its next call
+//	fake-services repo <dir> <repo> <edit>...   edits a repository on GitHub: check=<name>:<state>, strict, dismiss, public,
+//	                                            approvals=<n>; or a pull request: comment#<n>=<by>:<text>,
+//	                                            thread#<n>=<by>:<path>:<line>:<text>, state#<n>=CLOSED
+//	fake-services pulls <dir> <repo>            the pull requests of a repository, with their reviews
 //	fake-services up <unit>                     up of a setup unit, as a plugin runs it
 //	fake-services guard <workspace>             waits for a signal, and stops the daemon of the workspace
 //	fake-services orca <dir> <argument>...      a command of orca, whose workers run the program agent of dir
@@ -77,7 +81,7 @@ func run(args []string) error {
 	}
 	cmd, args := args[0], args[1:]
 	need := map[string]int{"init": 2, "serve": 1, "issue": 2, "show": 2, "limit": 2, "up": 1, "guard": 1,
-		"orca": 1, "orca-agent": 2, "orca-worker": 3, "orca-show": 1, "orca-app": 2}[cmd]
+		"repo": 3, "pulls": 2, "orca": 1, "orca-agent": 2, "orca-worker": 3, "orca-show": 1, "orca-app": 2}[cmd]
 	if len(args) < need {
 		return fmt.Errorf("%s takes %d arguments", cmd, need)
 	}
@@ -106,6 +110,10 @@ func run(args []string) error {
 			d.Failures = append(d.Failures, lineartest.Limited(n))
 			return nil
 		})
+	case "repo":
+		return editRepo(args[0], args[1], args[2:])
+	case "pulls":
+		return showPulls(args[0], args[1])
 	case "up":
 		return up(args[0])
 	case "guard":
@@ -161,7 +169,7 @@ func initData(dir, file string) error {
 			return err
 		}
 	}
-	return nil
+	return initGitHub(dir, cfg)
 }
 
 // initRepo makes a repository on GitHub, with one commit on main.
@@ -329,7 +337,7 @@ func up(unit string) error {
 		}
 		out = map[string]string{"digest": digest, "path": clone, "default_branch": "main", "visibility": "private"}
 	case config.UnitIdentity:
-		out = map[string]string{"digest": digest, "login": in.Name}
+		out = map[string]string{"digest": digest, "login": in.Name, "email": in.Name + "@users.noreply.example.invalid"}
 	case config.UnitSkill:
 		out = map[string]string{"digest": digest, "version": "0"}
 	default:
@@ -378,6 +386,7 @@ func hosts(dir string) map[string]http.Handler {
 			w.WriteHeader(rec.Code)
 			_, _ = w.Write(rec.Body.Bytes())
 		}),
+		"api.github.com": githubAPI(dir),
 		"github.com": http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			// Every repository is private: a request without a token gets
 			// what GitHub gives it.

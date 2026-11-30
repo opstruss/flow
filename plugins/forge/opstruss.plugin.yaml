@@ -1,0 +1,79 @@
+name: forge
+description: Opens, reviews, and merges the pull requests of an issue, each as its identity
+opstruss: "1.0"
+requires: [opstruss-flow, git]
+tasks:
+  checks:
+    description: Waits until the checks of the pull requests of an issue are over, for as long as limits.step_timeout
+    timeout: 24h
+    inputs:
+      issue: {type: string, required: true, description: 'The key of the issue, as ENG-12'}
+      claim: {type: object, required: true, description: 'kv claim-<issue>'}
+      record: {type: object, description: 'kv issue-<issue>'}
+      config: {type: object, required: true, description: 'opstruss-flow.yaml, as fromYAML reads it'}
+      root: {type: string, required: true, description: 'The directory of the workspace'}
+      credentials: {type: object, sensitive: true, default: {}, description: 'The value of each secret that opstruss-flow.yaml names'}
+    outputs:
+      rejected: {type: string, description: 'Why the stage rejects its issue without an agent, or nothing'}
+    run: [opstruss-flow, plugin, --catalog, 0.0.1-dev, forge, checks]
+  pull:
+    description: Opens the pull request of the branch of an issue, unless it is open
+    inputs:
+      issue: {type: string, required: true, description: 'The key of the issue, as ENG-12'}
+      claim: {type: object, required: true, description: 'kv claim-<issue>'}
+      record: {type: object, description: 'kv issue-<issue>'}
+      repo: {type: string, required: true, description: 'The key of the repository in repos'}
+      publication: {type: object, required: true, description: 'What finish publishes of the repository'}
+      config: {type: object, required: true, description: 'opstruss-flow.yaml, as fromYAML reads it'}
+      root: {type: string, required: true, description: 'The directory of the workspace'}
+      credentials: {type: object, sensitive: true, default: {}, description: 'The value of each secret that opstruss-flow.yaml names'}
+    outputs:
+      number: {type: integer}
+      url: {type: string}
+      public: {type: boolean, description: 'Whether anyone can read it'}
+      refused: {type: string, description: 'Why there is none, for a person to see to, or nothing'}
+    run: [opstruss-flow, plugin, --catalog, 0.0.1-dev, forge, pull]
+  review:
+    description: Reviews a pull request, unless the review is there, and resolves the threads that are answered
+    inputs:
+      issue: {type: string, required: true, description: 'The key of the issue, as ENG-12'}
+      claim: {type: object, required: true, description: 'kv claim-<issue>'}
+      record: {type: object, description: 'kv issue-<issue>'}
+      repo: {type: string, required: true, description: 'The key of the repository in repos'}
+      review: {type: object, required: true, description: 'The review, as finish gives it'}
+      config: {type: object, required: true, description: 'opstruss-flow.yaml, as fromYAML reads it'}
+      root: {type: string, required: true, description: 'The directory of the workspace'}
+      credentials: {type: object, sensitive: true, default: {}, description: 'The value of each secret that opstruss-flow.yaml names'}
+    outputs:
+      refused: {type: string, description: 'Why there is none, for a person to see to, or nothing'}
+    run: [opstruss-flow, plugin, --catalog, 0.0.1-dev, forge, review]
+  reply:
+    description: Answers threads of reviews, once each
+    inputs:
+      issue: {type: string, required: true, description: 'The key of the issue, as ENG-12'}
+      claim: {type: object, required: true, description: 'kv claim-<issue>'}
+      record: {type: object, description: 'kv issue-<issue>'}
+      replies: {type: array, items: {type: object}, default: [], description: 'The answers: repo, thread, and body'}
+      config: {type: object, required: true, description: 'opstruss-flow.yaml, as fromYAML reads it'}
+      root: {type: string, required: true, description: 'The directory of the workspace'}
+      credentials: {type: object, sensitive: true, default: {}, description: 'The value of each secret that opstruss-flow.yaml names'}
+    run: [opstruss-flow, plugin, --catalog, 0.0.1-dev, forge, reply]
+  merge:
+    description: Merges the pull requests of an issue, in their order, as far as they can be merged now
+    timeout: 24h
+    inputs:
+      issue: {type: string, required: true, description: 'The key of the issue, as ENG-12'}
+      claim: {type: object, required: true, description: 'kv claim-<issue>'}
+      record: {type: object, description: 'kv issue-<issue>'}
+      identities: {type: object, default: {}, description: 'The outputs of the unit identity, by the name of the identity'}
+      branches: {type: object, default: {}, description: 'The default branch of each repository'}
+      tracker: {type: object, default: {}, description: 'The outputs of the unit tracker'}
+      config: {type: object, required: true, description: 'opstruss-flow.yaml, as fromYAML reads it'}
+      root: {type: string, required: true, description: 'The directory of the workspace'}
+      credentials: {type: object, sensitive: true, default: {}, description: 'The value of each secret that opstruss-flow.yaml names'}
+    outputs:
+      record: {type: object, description: 'The record of the issue from here on'}
+      conflict: {type: boolean, description: 'Whether an agent has to resolve a conflict'}
+      cut: {type: string, description: 'Why the stage goes on by itself in another run, or nothing'}
+      facts: {type: object, description: 'What the status of an issue that waits says, or nothing'}
+    run: [opstruss-flow, plugin, --catalog, 0.0.1-dev, forge, merge]

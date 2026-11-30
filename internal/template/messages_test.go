@@ -27,7 +27,7 @@ func TestMessage(t *testing.T) {
 	if _, err := Message(root, "status", map[string]string{"reason": "x"}); err == nil || !strings.Contains(err.Error(), "no variable reason") {
 		t.Errorf("got %v", err)
 	}
-	if _, err := Message(root, "pr", nil); err == nil {
+	if _, err := Message(root, "merge", nil); err == nil {
 		t.Error("a message that is not there")
 	}
 	// The workspace has its own.
@@ -50,6 +50,25 @@ func TestMessage(t *testing.T) {
 	}
 }
 
+// TestPublished fills what is published, which holds no word on the flow.
+func TestPublished(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		vars map[string]string
+		want string
+	}{
+		{"commit", map[string]string{"title": "fix: it", "prefix": "fix", "subject": "it", "body": "why\n\nand how"}, "fix: it\n\nwhy\n\nand how\n"},
+		{"commit", map[string]string{"title": "fix: it"}, "fix: it\n"},
+		{"pr", map[string]string{"title": "fix: it", "body": "## What\n\nit"}, "## What\n\nit\n"},
+		{"review", map[string]string{"body": "Fine.", "findings": "- `a.go`: x"}, "Fine.\n\n- `a.go`: x\n"},
+		{"review", nil, "\n"},
+	} {
+		if got, err := Message(t.TempDir(), c.name, c.vars); err != nil || got != c.want {
+			t.Errorf("%s: %q, %v", c.name, got, err)
+		}
+	}
+}
+
 // TestBuiltinMessages checks that each message has a file that names its
 // variables.
 func TestBuiltinMessages(t *testing.T) {
@@ -66,8 +85,10 @@ func TestBuiltinMessages(t *testing.T) {
 		if err != nil {
 			t.Error(err)
 		}
-		for _, v := range vars {
-			if !strings.Contains(got, v) {
+		// Those that are there for the files of a workspace only.
+		unused := map[string][]string{"commit": {"prefix", "subject"}, "pr": {"title"}}[name]
+		for k, v := range vars {
+			if !strings.Contains(got, v) && !slices.Contains(unused, k) {
 				t.Errorf("%s leaves %s out: %q", name, v, got)
 			}
 		}

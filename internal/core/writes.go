@@ -26,8 +26,10 @@ type Writes struct {
 	Move map[string]MoveIssue `json:"move"`
 	// Block are the issues whose blockers changed.
 	Block map[string]BlockIssue `json:"block"`
-	// Forget are the issues of which only kv keeps something, to remove.
-	Forget map[string]ForgetIssue `json:"forget"`
+	// Cleanup are the issues with a folder to remove, and Forget those of
+	// which only kv keeps something.
+	Cleanup map[string]ForgetIssue `json:"cleanup"`
+	Forget  map[string]ForgetIssue `json:"forget"`
 }
 
 // CancelRun is a run to cancel while its claim stays as it is.
@@ -88,6 +90,7 @@ type BlockIssue struct {
 
 // ForgetIssue is what kv holds of an issue to remove, or null.
 type ForgetIssue struct {
+	Issue   string         `json:"issue"`
 	Record  jsontext.Value `json:"record"`
 	Stopped jsontext.Value `json:"stopped"`
 }
@@ -97,7 +100,7 @@ type ForgetIssue struct {
 func WritesOf(in Input, kv map[string]jsontext.Value, acts []Action) Writes {
 	w := Writes{Cancel: map[string]CancelRun{}, End: map[string]EndClaim{}, Reinstall: map[string]ReinstallIssue{},
 		Start: map[string]StartStage{}, Stop: map[string]StopIssue{}, Move: map[string]MoveIssue{},
-		Block: map[string]BlockIssue{}, Forget: map[string]ForgetIssue{}}
+		Block: map[string]BlockIssue{}, Cleanup: map[string]ForgetIssue{}, Forget: map[string]ForgetIssue{}}
 	held := func(prefix, name string) jsontext.Value {
 		if v := kv[prefix+name]; len(v) > 0 {
 			return v
@@ -138,12 +141,15 @@ func WritesOf(in Input, kv map[string]jsontext.Value, acts []Action) Writes {
 			r.V, r.Issue, r.Blockers = MemoryVersion, a.Issue, a.Blockers
 			w.Block[name] = BlockIssue{Issue: a.Issue, Stage: a.Stage, Blockers: a.Blockers, Record: r, Before: held(RecordKey, name)}
 		case Cleanup:
-			if !in.Folders[a.Issue] {
-				w.Forget[name] = ForgetIssue{Record: held(RecordKey, name), Stopped: held(StoppedKey, name)}
+			left := ForgetIssue{Issue: a.Issue, Record: held(RecordKey, name), Stopped: held(StoppedKey, name)}
+			if in.Folders[a.Issue] {
+				w.Cleanup[name] = left
+			} else {
+				w.Forget[name] = left
 			}
 		case NewClaim, Continue, Resume:
 			w.Start[name] = StartStage{Before: held(ClaimKey, name), Claim: Claim{V: MemoryVersion, Issue: a.Issue, Stage: a.Stage,
-				Workflow: a.Workflow, Attempt: a.Attempt, Settings: a.Settings, State: a.State, Started: in.Now, Resumes: a.Resumes, Worker: a.Worker}}
+				Workflow: a.Workflow, Attempt: a.Attempt, Settings: a.Settings, Identities: a.Identities, State: a.State, Started: in.Now, Resumes: a.Resumes, Worker: a.Worker}}
 		}
 	}
 	return w
@@ -166,7 +172,7 @@ func (in Input) reinstalled(issue string) Record {
 	r := in.Records[issue]
 	r.V, r.Issue = MemoryVersion, issue
 	r.Attempts = maps.Clone(r.Attempts)
-	r.Rounds, r.Resumes = nil, nil
+	r.Rounds, r.Resumes, r.Fixes = nil, nil, nil
 	r.Since, r.Granted = in.Stopped[issue].At, in.Now
 	return r
 }

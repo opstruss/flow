@@ -28,6 +28,8 @@ type Git struct {
 	Dir string
 	// Token is the token for GitHub, or "" for a command that needs none.
 	Token string
+	// Env are variables for git besides its own.
+	Env []string
 }
 
 // Error is a git command that failed.
@@ -78,6 +80,8 @@ func (g Git) config() [][2]string {
 		{"gc.auto", "0"},
 		{"maintenance.auto", "false"},
 		{"advice.detachedHead", "false"},
+		// Signing would ask the person for whom the clone is.
+		{"commit.gpgSign", "false"},
 	}
 	if g.Token != "" {
 		basic := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + g.Token))
@@ -105,7 +109,7 @@ func (g Git) env() []string {
 	for i, kv := range c {
 		env = append(env, fmt.Sprintf("GIT_CONFIG_KEY_%d=%s", i, kv[0]), fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", i, kv[1]))
 	}
-	return env
+	return append(env, g.Env...)
 }
 
 // Clone makes a bare clone of url at dir, or brings one that is there up to

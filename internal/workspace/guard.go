@@ -136,9 +136,25 @@ func changed(before, after string) []string {
 // the lock of the clone.
 func (d Dirs) refsFile(name string) string { return filepath.Join(d.Work, "locks", name+".refs.json") }
 
+// keepRef keeps that the flow puts a ref of a clone at one of the commits,
+// or removes it, for none. The one that it is at is among them until the
+// other is there, so that a program that is killed in between leaves no ref
+// that the flow does not know.
+func (d Dirs) keepRef(name, ref string, commits ...string) error {
+	made := map[string][]string{}
+	if err := readJSON(d.refsFile(name), &made); err != nil {
+		return err
+	}
+	if made[ref] = slices.DeleteFunc(slices.Clone(commits), func(c string) bool { return c == "" }); len(made[ref]) == 0 {
+		delete(made, ref)
+	}
+	return writeJSON(d.refsFile(name), made)
+}
+
 // strayRefs are the refs of a clone that the flow did not make, or that
-// point elsewhere than it made them. The clone of a person at a path has
-// refs of theirs, which are left.
+// point elsewhere than it made them. The branch of an issue may hold commits
+// of its agent, which the flow makes its own. The clone of a person at a
+// path has refs of theirs, which are left.
 func (r Role) strayRefs(ctx context.Context, name string) ([]string, error) {
 	if r.Config.Repos[name].Path != "" {
 		return nil, nil
@@ -148,17 +164,28 @@ func (r Role) strayRefs(ctx context.Context, name string) ([]string, error) {
 		return nil, err
 	}
 	defer unlock()
-	made := map[string]string{}
+	made := map[string][]string{}
 	if err := readJSON(r.refsFile(name), &made); err != nil {
 		return nil, err
 	}
-	refs, err := git.Git{Dir: r.CloneDir(r.Config, name)}.Refs(ctx)
+	g := git.Git{Dir: r.CloneDir(r.Config, name)}
+	refs, err := g.Refs(ctx)
 	if err != nil {
 		return nil, err
 	}
 	var stray []string
 	for ref, commit := range refs {
-		if made[ref] != commit {
+		known := slices.Contains(made[ref], commit)
+		for _, c := range made[ref] {
+			if known {
+				break
+			}
+			// One that the clone lost is of no use here.
+			if in, err := g.IsAncestor(ctx, c, commit); err == nil {
+				known = in
+			}
+		}
+		if !known {
 			stray = append(stray, ref)
 		}
 	}

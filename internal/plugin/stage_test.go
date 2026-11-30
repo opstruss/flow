@@ -77,6 +77,7 @@ func TestCoreBegin(t *testing.T) {
 		Record  core.Record       `json:"record"`
 		Before  jsontext.Value    `json:"before"`
 		Working bool              `json:"working"`
+		Checks  bool              `json:"checks"`
 		Facts   map[string]string `json:"facts"`
 	}
 	in := func() map[string]any {
@@ -139,17 +140,17 @@ func TestCoreGit(t *testing.T) {
 	k, _ := newStage(t)
 	k.in["credentials"].(map[string]string)["coder_key"] = "key"
 	for want, in := range map[string]map[string]any{
-		`no repository "app"`:                      {"repo": "app", "op": "worktree", "issue": "ENG-1"},
-		`"x" is not the key of an issue`:           {"repo": "source", "op": "worktree", "issue": "x"},
-		`"push" is not a change of a clone`:        {"repo": "source", "op": "push", "issue": "ENG-1"},
-		"identity coder-bot is of kind github-app": {"repo": "source", "op": "worktree", "issue": "ENG-1"},
+		`no repository "app"`:                                                   {"repo": "app", "op": "worktree", "issue": "ENG-1"},
+		`"x" is not the key of an issue`:                                        {"repo": "source", "op": "worktree", "issue": "x"},
+		`"push" is not a change of a clone`:                                     {"repo": "source", "op": "push", "issue": "ENG-1"},
+		"the identity coder-bot: github: the private key of the app is not PEM": {"repo": "source", "op": "worktree", "issue": "ENG-1"},
 	} {
 		if log, code := k.task("git", in, nil); code != 1 || !strings.Contains(log, want) {
 			t.Errorf("exit %d: %s; want %s", code, log, want)
 		}
 	}
 	for url, want := range map[string]string{"git@github.com:acme/app.git": "https://github.com/acme/app.git", "https://github.com/acme/app": "https://github.com/acme/app.git"} {
-		if got := httpsURL(url); got != want {
+		if got := workspace.HTTPS(url); got != want {
 			t.Errorf("%s: %s", url, got)
 		}
 	}
@@ -358,7 +359,10 @@ func TestCoreFinish(t *testing.T) {
 	if b, _ := os.ReadFile(filepath.Join(k.dirs().SpecsDir("ENG-1"), "spec.md")); string(b) != "# Spec\n" {
 		t.Errorf("spec.md %s", b)
 	}
-	// What a role that writes code leaves is not published yet.
+	// A role that writes code passes with a change only.
+	if err := os.Remove(filepath.Join(k.dirs().RepoDir("ENG-1", "source"), "new.txt")); err != nil {
+		t.Fatal(err)
+	}
 	cl.Stage, cl.State = "dev", "in_progress"
 	docs = filepath.Join(k.dirs().RoleDir("ENG-1", "developer"), "specs", "ENG-1")
 	for _, r := range k.cfg.Repos {
@@ -370,7 +374,7 @@ func TestCoreFinish(t *testing.T) {
 	k.in["config"] = cfg
 	prepare()
 	write("result.json", `{"verdict":"pass","summary":"x"}`)
-	if out, _ := finish("success"); out.End != endStop || !strings.Contains(out.Stopped.Reason, "which this version does not publish yet") {
+	if out, _ := finish("success"); out.End != endStop || out.Stopped.Reason != "the stage dev passed, and changed nothing in any repository" {
 		t.Errorf("%+v", out)
 	}
 	write("result.json", `{"verdict":"needs_input","summary":"Which?"}`)

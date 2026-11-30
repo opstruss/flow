@@ -17,7 +17,7 @@ env ORCA=$WORK/services/orca
 
 mkdir catalog
 exec cp -R $FLOW/opstruss.catalog.yaml $FLOW/components $FLOW/plugins catalog
-exec cp -R fake/. catalog/plugins
+exec cp -R $FLOW/tests/fake-services/plugins catalog
 exec sh -c 'opstruss-flow init ws --team ENG --repo app=https://github.com/acme/app.git --listen 127.0.0.1:$(fake-services port) --dev catalog'
 exec fake-services init services ws/opstruss-flow.yaml
 exec fake-services serve services &services&
@@ -255,7 +255,7 @@ stdout '^1$'
 exec fake-services issue ../services ENG-10 '-flow:run'
 
 # ENG-1 again: the developer changes code, and a check fails. An agent goes
-# on from there, and what it leaves is not published yet.
+# on from there, and what it leaves becomes a pull request.
 exec sed -i 's/^    # check: .*/    check: [sh, -c, "test -e fixed || { echo not fixed; exit 1; }"]/' opstruss-flow.yaml
 exec fake-services issue ../services ENG-1 '+flow:run'
 exec stage-of
@@ -270,8 +270,17 @@ cp ../agent/ENG-1.dev.implement.2 ../agent/ENG-1.dev.implement
 exec stage-of
 grep 'The checks of its work failed: check of app' seen/ENG-1.dev.implement.earlier.md
 exec fake-services show ../services ENG-1
-stdout 'the stage dev writes code, which this version does not publish yet'
+stdout '^state ready_review$'
 stdout '^- Stage: dev$'
+stdout '^- Pull requests: https://github.com/acme/app/pull/1$'
+exec fake-services pulls ../services acme/app
+stdout '^#1 open by author, fix/empty-config into main$'
+stdout '^fix: avoid a panic$'
+exec git -C ../services/git/acme/app.git show --stat --format=%an,%ae,%B fix/empty-config
+stdout '^author,author@users.noreply.example.invalid,fix: avoid a panic$'
+stdout 'fixed'
+stdout 'new.txt'
+! stdout specs
 
 # A run that the claim is not for leaves the issue alone.
 exec opstruss stray
@@ -280,13 +289,22 @@ exec opstruss logs run-stage
 stderr 'no claim of ENG-1 is for this run'
 stdout 'finish: success'
 exec fake-services show ../services ENG-1
-stdout '^state in_progress$'
+stdout '^state ready_review$'
 
-# What kv keeps of an issue that is done goes, with its steps.
-exec rm -r $WORKTREES/ENG-10
+# What is left of an issue that is done goes: its folder, which Orca forgets,
+# and what kv keeps of it, with its steps. Its documents are in the archive.
+exists $WORKTREES/ENG-10/roles/planner specs/ENG-10/spec.md
+exec fake-services orca-show $ORCA
+stdout 'ENG-10 plan: specify'
 exec fake-services issue ../services ENG-10 state=done
 exec opstruss tick -d
 stdout 'ENG-10: cleanup'
+! exists $WORKTREES/ENG-10
+! exists specs/ENG-10
+exists specs/archive/ENG-10/spec.md
+exec fake-services orca $ORCA project setups --environment local --json
+! stdout ENG-10
+stdout ENG-1/roles/planner
 ! exec opstruss state pull _kv/issue-eng-10
 ! exec opstruss state pull _kv/runner-eng-10
 ! exec opstruss state pull _kv/step-eng-10-plan-1-specify
@@ -459,64 +477,3 @@ ctx_11 ENG-1 plan: tasks: started, succeeded, released
 ./specs/ENG-1/plan.md
 ./specs/ENG-1/spec.md
 ./specs/ENG-1/tasks.md
--- fake/tracker/opstruss.plugin.yaml --
-name: tracker
-description: The unit tracker, as the fake services play it
-opstruss: "1.0"
-inputs:
-  config: {type: object, required: true}
-  credentials: {type: object, sensitive: true, default: {}}
-outputs:
-  digest: {type: string}
-  team: {type: string}
-  states: {type: object}
-  groups: {type: object}
-  labels: {type: object}
-  teams: {type: array, items: {type: string}}
-tasks:
-  up:
-    run: [fake-services, up, tracker]
--- fake/repo/opstruss.plugin.yaml --
-name: repo
-description: The unit repo, as the fake services play it
-opstruss: "1.0"
-inputs:
-  name: {type: string, required: true}
-  config: {type: object, required: true}
-  root: {type: string, required: true}
-  credentials: {type: object, sensitive: true, default: {}}
-outputs:
-  digest: {type: string}
-  path: {type: string}
-  default_branch: {type: string}
-  visibility: {type: string}
-tasks:
-  up:
-    run: [fake-services, up, repo]
--- fake/identity/opstruss.plugin.yaml --
-name: identity
-description: The unit identity, as the fake services play it
-opstruss: "1.0"
-inputs:
-  name: {type: string, required: true}
-  config: {type: object, required: true}
-  credentials: {type: object, sensitive: true, default: {}}
-outputs:
-  digest: {type: string}
-  login: {type: string}
-tasks:
-  up:
-    run: [fake-services, up, identity]
--- fake/skill/opstruss.plugin.yaml --
-name: skill
-description: The unit skill, as the fake services play it
-opstruss: "1.0"
-inputs:
-  config: {type: object, required: true}
-  root: {type: string, required: true}
-outputs:
-  digest: {type: string}
-  version: {type: string}
-tasks:
-  up:
-    run: [fake-services, up, skill]

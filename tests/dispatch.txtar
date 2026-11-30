@@ -15,7 +15,7 @@ env LINEAR_API_KEY=lin_api_fake GH_AUTHOR_TOKEN=ghp_author GH_REVIEWER_TOKEN=ghp
 # The catalog, with setup units that the fake services play.
 mkdir catalog services
 exec cp -R $FLOW/opstruss.catalog.yaml $FLOW/components $FLOW/plugins catalog
-exec cp -R fake/. catalog/plugins
+exec cp -R $FLOW/tests/fake-services/plugins catalog
 exec sh -c 'opstruss-flow init ws --team ENG --repo app=https://github.com/acme/app.git --listen 127.0.0.1:$(fake-services port) --dev catalog'
 exec fake-services init services ws/opstruss-flow.yaml
 exec fake-services serve services &services&
@@ -241,64 +241,3 @@ tasks:
       - kv:
           key: claim-eng-1
           value: {v: 1, issue: ENG-1, stage: plan, workflow: builtin, attempt: 1, run: "${{ kv('claim-eng-1').run }}", state: inbox, target: '', started: "2026-11-29T10:00:00Z", resumes: 3}
--- fake/tracker/opstruss.plugin.yaml --
-name: tracker
-description: The unit tracker, as the fake services play it
-opstruss: "1.0"
-inputs:
-  config: {type: object, required: true}
-  credentials: {type: object, sensitive: true, default: {}}
-outputs:
-  digest: {type: string}
-  team: {type: string}
-  states: {type: object}
-  groups: {type: object}
-  labels: {type: object}
-  teams: {type: array, items: {type: string}}
-tasks:
-  up:
-    run: [fake-services, up, tracker]
--- fake/repo/opstruss.plugin.yaml --
-name: repo
-description: The unit repo, as the fake services play it
-opstruss: "1.0"
-inputs:
-  name: {type: string, required: true}
-  config: {type: object, required: true}
-  root: {type: string, required: true}
-  credentials: {type: object, sensitive: true, default: {}}
-outputs:
-  digest: {type: string}
-  path: {type: string}
-  default_branch: {type: string}
-  visibility: {type: string}
-tasks:
-  up:
-    run: [fake-services, up, repo]
--- fake/identity/opstruss.plugin.yaml --
-name: identity
-description: The unit identity, as the fake services play it
-opstruss: "1.0"
-inputs:
-  name: {type: string, required: true}
-  config: {type: object, required: true}
-  credentials: {type: object, sensitive: true, default: {}}
-outputs:
-  digest: {type: string}
-  login: {type: string}
-tasks:
-  up:
-    run: [fake-services, up, identity]
--- fake/skill/opstruss.plugin.yaml --
-name: skill
-description: The unit skill, as the fake services play it
-opstruss: "1.0"
-inputs:
-  config: {type: object, required: true}
-  root: {type: string, required: true}
-outputs:
-  digest: {type: string}
-  version: {type: string}
-tasks:
-  up:
-    run: [fake-services, up, skill]

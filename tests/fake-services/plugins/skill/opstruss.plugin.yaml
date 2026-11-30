@@ -1,0 +1,12 @@
+name: skill
+description: The unit skill, as the fake services play it
+opstruss: "1.0"
+inputs:
+  config: {type: object, required: true}
+  root: {type: string, required: true}
+outputs:
+  digest: {type: string}
+  version: {type: string}
+tasks:
+  up:
+    run: [fake-services, up, skill]

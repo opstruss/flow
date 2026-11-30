@@ -41,7 +41,7 @@ type Result struct {
 
 // Change is what the agent proposes for what is published of its work.
 type Change struct {
-	Slug  string                 `json:"slug"`
+	Slug  string                 `json:"slug,omitempty"`
 	Repos map[string]*RepoChange `json:"repos"`
 }
 
@@ -49,7 +49,7 @@ type Change struct {
 type RepoChange struct {
 	Subject string `json:"subject"`
 	Body    string `json:"body"`
-	PRBody  string `json:"pr_body"`
+	PRBody  string `json:"pr_body,omitempty"`
 }
 
 // Asked is an action that the agent asks for. Which fields it has depends
@@ -73,7 +73,8 @@ type Asked struct {
 	Reason   string `json:"reason"`
 }
 
-// ReviewRemark is a remark of a review on a line.
+// ReviewRemark is a remark of a review: on a line, on a file, or on the
+// whole change when it names neither.
 type ReviewRemark struct {
 	Path     string `json:"path"`
 	Line     int    `json:"line"`
@@ -82,10 +83,22 @@ type ReviewRemark struct {
 	Body     string `json:"body"`
 }
 
+// Given is what a result is checked against besides the file: what the role
+// was given.
+type Given struct {
+	// Typed is true for an issue that has a type, and Named for one whose
+	// branch has its name.
+	Typed, Named bool
+	// Pulls are the repositories with a pull request that is open, and
+	// Threads those of reviews, by their ids, with their repositories.
+	Pulls   []string
+	Threads map[string]string
+}
+
 // ParseResult reads result.json of a stage, and refuses what its role may
 // not say: a key or a repository that is not there, or an action that the
-// role may not ask for. typed is true for an issue that has a type.
-func ParseResult(data []byte, cfg *config.Config, st *config.Stage, typed bool) (*Result, error) {
+// role may not ask for.
+func ParseResult(data []byte, cfg *config.Config, st *config.Stage, g Given) (*Result, error) {
 	var r Result
 	if err := json.Unmarshal(data, &r, json.RejectUnknownMembers(true)); err != nil {
 		var se *json.SemanticError
@@ -125,14 +138,14 @@ func ParseResult(data []byte, cfg *config.Config, st *config.Stage, typed bool) 
 		switch {
 		case !planning:
 			add("issue_type is only for the stage that plans")
-		case typed:
+		case g.Typed:
 			add("issue_type: the issue has a type")
 		case cfg.Types[r.Type] == nil:
 			add("issue_type: no type %q; types are: %s", r.Type, strings.Join(slices.Sorted(maps.Keys(cfg.Types)), ", "))
 		}
 	}
 	if r.Change != nil {
-		checkChange(r.Change, cfg, role, add)
+		checkChange(r.Change, cfg, role, g, add)
 	}
 	asked := map[string]int{}
 	for i, a := range r.Actions {
@@ -147,8 +160,11 @@ func ParseResult(data []byte, cfg *config.Config, st *config.Stage, typed bool) 
 		case a.Type == "create_issue" && can != nil && asked[a.Type] > can.Max:
 			add("%s: more than %d of create_issue", where, can.Max)
 		default:
-			a.check(where, cfg, add)
+			a.check(where, cfg, g, add)
 		}
+	}
+	if can(role, "review") {
+		r.checkReviews(g, add)
 	}
 	if len(errs) > 0 {
 		return nil, fmt.Errorf("%s: %s", ResultFile, strings.Join(errs, "; "))
@@ -161,11 +177,13 @@ var slugPattern = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 // SlugMost is the longest slug.
 const SlugMost = 50
 
-func checkChange(c *Change, cfg *config.Config, role *config.Role, add func(string, ...any)) {
+func checkChange(c *Change, cfg *config.Config, role *config.Role, g Given, add func(string, ...any)) {
 	if role.Code != "write" {
 		add("change is only for a role that writes code")
 	}
-	if !slugPattern.MatchString(c.Slug) || len(c.Slug) > SlugMost {
+	if g.Named && c.Slug == "" {
+		// The branch is there.
+	} else if !slugPattern.MatchString(c.Slug) || len(c.Slug) > SlugMost {
 		add("change.slug %q is not lowercase letters, digits, and -, at most %d of them", c.Slug, SlugMost)
 	}
 	for _, name := range slices.Sorted(maps.Keys(c.Repos)) {
@@ -181,8 +199,53 @@ func checkChange(c *Change, cfg *config.Config, role *config.Role, add func(stri
 	}
 }
 
+// Blocking reports whether a remark of a review is one that the change must
+// not be merged with.
+func (a Asked) Blocking() bool {
+	return slices.ContainsFunc(a.Comments, func(c ReviewRemark) bool { return c.Blocking })
+}
+
+// ReviewOf is the review that the result asks for of the pull request of a
+// repository; without one, that of nothing to say.
+func (r *Result) ReviewOf(repo string) Asked {
+	for _, a := range r.Actions {
+		if a.Type == "review" && a.Repo == repo {
+			return a
+		}
+	}
+	return Asked{Type: "review", Repo: repo}
+}
+
+// checkReviews checks that the reviews say what the verdict says: what
+// blocks is in a remark, where who fixes it finds it.
+func (r *Result) checkReviews(g Given, add func(string, ...any)) {
+	blocking := false
+	seen := map[string]bool{}
+	for i, a := range r.Actions {
+		if a.Type != "review" {
+			continue
+		}
+		if seen[a.Repo] {
+			add("actions[%d]: a second review of %s", i, a.Repo)
+		}
+		seen[a.Repo] = true
+		if a.Blocking() {
+			blocking = true
+			if strings.TrimSpace(a.Body) == "" {
+				add("actions[%d]: body is missing, which a review with a blocking remark needs", i)
+			}
+		}
+	}
+	switch {
+	case r.Verdict == Pass && blocking:
+		add("the verdict is pass, and a remark of a review is blocking")
+	case r.Verdict == Fail && !blocking && len(g.Pulls) > 0:
+		add("the verdict is fail, and no remark of a review is blocking")
+	}
+}
+
 // check checks the fields of an action that its role may ask for.
-func (a Asked) check(where string, cfg *config.Config, add func(string, ...any)) {
+func (a Asked) check(where string, cfg *config.Config, g Given, add func(string, ...any)) {
 	missing := func(name, v string) {
 		if strings.TrimSpace(v) == "" {
 			add("%s: %s is missing", where, name)
@@ -194,6 +257,9 @@ func (a Asked) check(where string, cfg *config.Config, add func(string, ...any))
 	case "reply":
 		missing("thread", a.Thread)
 		missing("body", a.Body)
+		if _, ok := g.Threads[a.Thread]; a.Thread != "" && !ok {
+			add("%s: %q is not a thread that the role was given", where, a.Thread)
+		}
 	case "create_issue":
 		missing("key", a.Key)
 		missing("title", a.Title)
@@ -209,15 +275,25 @@ func (a Asked) check(where string, cfg *config.Config, add func(string, ...any))
 			add("%s: %q is not the key of an issue", where, a.Issue)
 		}
 	case "review":
-		if cfg.Repos[a.Repo] == nil {
+		switch {
+		case cfg.Repos[a.Repo] == nil:
 			add("%s: no repository %q", where, a.Repo)
+		case !slices.Contains(g.Pulls, a.Repo):
+			add("%s: %s has no pull request to review", where, a.Repo)
 		}
 		for i, c := range a.Comments {
 			switch {
-			case c.Path == "" || c.Line < 1 || strings.TrimSpace(c.Body) == "":
-				add("%s.comments[%d]: a remark has path, line, and body", where, i)
+			case strings.TrimSpace(c.Body) == "":
+				add("%s.comments[%d]: body is missing", where, i)
+			case c.Line < 0 || c.Line > 0 && c.Path == "":
+				add("%s.comments[%d]: line %d is of no file", where, i, c.Line)
 			case c.Side != "" && c.Side != "LEFT" && c.Side != "RIGHT":
 				add("%s.comments[%d]: side %q is neither LEFT nor RIGHT", where, i, c.Side)
+			}
+		}
+		for _, id := range a.Resolve {
+			if g.Threads[id] != a.Repo {
+				add("%s: %q is not a thread of %s that the role was given", where, id, a.Repo)
 			}
 		}
 	}

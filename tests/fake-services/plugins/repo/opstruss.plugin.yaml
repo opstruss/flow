@@ -1,0 +1,16 @@
+name: repo
+description: The unit repo, as the fake services play it
+opstruss: "1.0"
+inputs:
+  name: {type: string, required: true}
+  config: {type: object, required: true}
+  root: {type: string, required: true}
+  credentials: {type: object, sensitive: true, default: {}}
+outputs:
+  digest: {type: string}
+  path: {type: string}
+  default_branch: {type: string}
+  visibility: {type: string}
+tasks:
+  up:
+    run: [fake-services, up, repo]

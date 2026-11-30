@@ -55,8 +55,20 @@ type kept struct {
 	// of an attempt stay the same.
 	Base    string `json:"base"`
 	Planned bool   `json:"planned"`
-	// Given are the documents that the role was given, by their paths.
-	Given []string `json:"given"`
+	// Given are the documents that the role was given, by their paths, Pulls
+	// the repositories whose pull requests it was given, and Threads the
+	// threads of reviews, by their ids, with their repositories.
+	Given   []string          `json:"given"`
+	Pulls   []string          `json:"pulls,omitempty"`
+	Threads map[string]string `json:"threads,omitempty"`
+	// Ignored is how much people said whose word does not count.
+	Ignored int `json:"ignored,omitzero"`
+	// Templates are those of the repositories, which the agent has a copy of.
+	Templates map[string]RepoTemplates `json:"templates,omitempty"`
+	// Named is true for an issue whose branch has its name already.
+	Named bool `json:"named,omitzero"`
+	// Decided is how the stage ended without an agent, or nil.
+	Decided *Decided `json:"decided,omitempty"`
 	// Guard is what the stage must leave as it is.
 	Guard guard `json:"guard"`
 }
@@ -65,10 +77,59 @@ func (r Role) keptFile() string {
 	return filepath.Join(r.OwnDir(r.Issue), "roles", r.Stage.Role+".json")
 }
 
+// Decided is how the flow ends a stage without an agent.
+type Decided struct {
+	Verdict string `json:"verdict"`
+	Summary string `json:"summary"`
+	// Again is true for a pass after which the change is reviewed again.
+	Again bool `json:"again,omitzero"`
+}
+
 // kept reads what the flow keeps of the folder.
 func (r Role) kept() (k kept, err error) {
 	err = readJSON(r.keptFile(), &k)
 	return k, err
+}
+
+// Decide ends the stage without an agent.
+func (r Role) Decide(d *Decided) error {
+	k, err := r.kept()
+	if err != nil {
+		return err
+	}
+	k.Decided = d
+	return writeJSON(r.keptFile(), k)
+}
+
+// Decided is how the flow ended the stage without an agent, or nil.
+func (r Role) Decided() (*Decided, error) {
+	k, err := r.kept()
+	if err != nil || k.Stage != r.Stage.Name || k.Attempt != r.Attempt {
+		return nil, err
+	}
+	return k.Decided, nil
+}
+
+// Pulls are the repositories whose pull requests the role was given.
+func (r Role) Pulls() ([]string, error) {
+	k, err := r.kept()
+	return k.Pulls, err
+}
+
+// Ignored says how much of what people said the role was not given, or is
+// "" for nothing.
+func (r Role) Ignored() string {
+	k, err := r.kept()
+	if err != nil || k.Ignored == 0 {
+		return ""
+	}
+	return fmt.Sprint(k.Ignored)
+}
+
+// Given is what the result of the stage is checked against.
+func (r Role) Given() (core.Given, error) {
+	k, err := r.kept()
+	return core.Given{Typed: k.Type != "", Named: k.Named, Pulls: k.Pulls, Threads: k.Threads}, err
 }
 
 // The folders of specs/<issue>/ of the workspace that no role gets.
@@ -94,6 +155,19 @@ type Documents struct {
 	Since time.Time
 	// Told are the comments of the flow that a planner needs, by their ids.
 	Told map[string]core.Told
+	// More are documents that the role gets besides, by their paths, as those
+	// of the forge, with the repositories and the threads that they tell of.
+	More    map[string][]byte
+	Pulls   []string
+	Threads map[string]string
+	// Ignored is how much people said whose word does not count.
+	Ignored int
+	// Templates are those of the repositories, for a role that publishes.
+	Templates map[string]RepoTemplates
+	// Named is true for an issue whose branch has its name already.
+	Named bool
+	// Decided is how the stage ended before an agent began, or nil.
+	Decided *Decided
 }
 
 // Prepare makes the folder of the role ready for a stage: what the role
@@ -111,7 +185,8 @@ func (r Role) Prepare(d Documents) error {
 		return err
 	}
 	defer func() { _ = root.Close() }()
-	k := kept{Stage: r.Stage.Name, Attempt: r.Attempt, Type: d.Issue.Type}
+	k := kept{Stage: r.Stage.Name, Attempt: r.Attempt, Type: d.Issue.Type, Pulls: d.Pulls, Threads: d.Threads,
+		Ignored: d.Ignored, Templates: d.Templates, Named: d.Named, Decided: d.Decided}
 	var before *guard
 	if again {
 		k.Base, k.Planned, before = old.Base, old.Planned, &old.Guard
@@ -172,6 +247,15 @@ func (r Role) give(root *os.Root, d Documents, again bool, before []string) ([]s
 				return nil, err
 			}
 			given[doc+".md"] = b
+		}
+	}
+	maps.Copy(given, d.More)
+	for name, t := range d.Templates {
+		if t.Pull != "" {
+			given[PullTemplateDoc(name)] = []byte(t.Pull)
+		}
+		if t.Commit != "" {
+			given[CommitTemplateDoc(name)] = []byte(t.Commit)
 		}
 	}
 	if b := answersDoc(d); b != nil {
@@ -461,6 +545,46 @@ func (r Role) Type() (string, error) {
 	return k.Type, err
 }
 
+// Documents are the texts of the documents that the role was given.
+func (r Role) Documents() (string, error) {
+	k, err := r.kept()
+	if err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	for _, name := range k.Given {
+		// The patches hold the code, and the rest what people say.
+		if strings.HasSuffix(name, ".patch") {
+			continue
+		}
+		text, err := r.read(name)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		b.Write(text)
+		b.WriteString("\n")
+	}
+	return b.String(), nil
+}
+
+// RepoTemplates are the templates of a repository that the role was given, or
+// "" for those that it does not have.
+type RepoTemplates struct {
+	Pull, Commit string
+}
+
+// Templates are the templates of a repository, as the flow gave them.
+func (r Role) Templates(repo string) (t RepoTemplates, err error) {
+	k, err := r.kept()
+	if err != nil {
+		return t, err
+	}
+	return k.Templates[repo], nil
+}
+
 // WorkflowInput is what the built-in workflow of the stage depends on.
 func (r Role) WorkflowInput(prompts func(name string) bool) (core.WorkflowInput, error) {
 	k, err := r.kept()
@@ -485,9 +609,12 @@ func (r Role) read(name string) ([]byte, error) {
 	return readFile(root, path.Join(r.docs(), name))
 }
 
-// Over is the verdict with which a step ended the stage before its last
-// one, or "" for a stage that goes on.
+// Over is the verdict with which the flow, or a step before the last one,
+// ended the stage, or "" for a stage that goes on.
 func (r Role) Over() string {
+	if d, err := r.Decided(); err == nil && d != nil {
+		return d.Verdict
+	}
 	b, err := r.Result()
 	var res struct {
 		Verdict string `json:"verdict"`

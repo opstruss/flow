@@ -37,8 +37,9 @@ type Judgement struct {
 }
 
 // Judge decides where a stage leaves its issue, from its claim and its
-// result.
-func Judge(cfg *config.Config, cl Claim, rec Record, r *Result) Judgement {
+// result. resolved is true for a merge whose agent resolved a conflict, which
+// is reviewed again.
+func Judge(cfg *config.Config, cl Claim, rec Record, r *Result, resolved bool) Judgement {
 	st := (&configView{cfg}).stage(cl.Stage)
 	j := Judgement{Record: rec}
 	if st == nil {
@@ -48,11 +49,15 @@ func Judge(cfg *config.Config, cl Claim, rec Record, r *Result) Judgement {
 	// A purpose names the attempt, so that each one says what it has to.
 	purpose := func(what string) string { return fmt.Sprintf("%s %s %d", what, cl.Stage, cl.Attempt) }
 	for i, a := range r.Actions {
-		if a.Type != "comment" {
+		switch a.Type {
+		case "comment":
+			j.Posts = append(j.Posts, Note(cl.Issue, purpose(fmt.Sprint("comment ", i)), cl.Stage, a.Body))
+		case "review", "reply":
+			// The forge gets them.
+		default:
 			j.Stop = fmt.Sprintf("the stage %s asked for the action %s, which this version does not run yet", cl.Stage, a.Type)
 			return j
 		}
-		j.Posts = append(j.Posts, Note(cl.Issue, purpose(fmt.Sprint("comment ", i)), cl.Stage, a.Body))
 	}
 	j.Type = r.Type
 	j.Record.Judged = judged(cl.Stage, cl.Attempt)
@@ -60,28 +65,40 @@ func Judge(cfg *config.Config, cl Claim, rec Record, r *Result) Judgement {
 	if len(r.Scope) > 0 {
 		j.Record.Scope = slices.Sorted(slices.Values(r.Scope))
 	}
-	switch r.Verdict {
-	case Pass:
-		j.To = st.Pass
-	case Fail:
-		if st.Fail == "" {
-			j.Stop = "the stage " + cl.Stage + " failed: " + r.Summary
-			return j
-		}
+	// Each time that the issue goes back counts.
+	back := func() bool {
 		rounds := rec.Rounds[cl.Stage]
 		if !again {
 			rounds++
 		}
 		if rounds > cfg.Limits.ReviewRounds {
-			j.Stop = fmt.Sprintf("the stage %s rejected the issue again after %d rejections, which is limits.review_rounds: %s",
+			j.Stop = fmt.Sprintf("the stage %s sent the issue back again after %d times, which is limits.review_rounds: %s",
 				cl.Stage, cfg.Limits.ReviewRounds, r.Summary)
-			return j
+			return false
 		}
 		j.Record.Rounds = maps.Clone(rec.Rounds)
 		if j.Record.Rounds == nil {
 			j.Record.Rounds = map[string]int{}
 		}
 		j.Record.Rounds[cl.Stage] = rounds
+		return true
+	}
+	switch r.Verdict {
+	case Pass:
+		j.To = st.Pass
+		if resolved {
+			if j.To = st.Conflict; !back() {
+				return j
+			}
+		}
+	case Fail:
+		if st.Fail == "" {
+			j.Stop = "the stage " + cl.Stage + " failed: " + r.Summary
+			return j
+		}
+		if !back() {
+			return j
+		}
 		j.To = st.Fail
 		note := Note(cl.Issue, "", cl.Stage, r.Summary)
 		note.ID = failPost(cl.Issue, cl.Stage, cl.Attempt)

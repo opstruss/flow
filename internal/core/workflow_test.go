@@ -31,7 +31,8 @@ func TestBuiltIn(t *testing.T) {
 		{"rework", nil, "rework(rework.md → the result), check"},
 		{"review", nil, "review(review.md → the result)"},
 		{"qa", nil, "error: the stage qa has no built-in workflow: write prompts/qa.md"},
-		{"merge", nil, "error: the stage merge merges"},
+		{"merge", nil, "resolve(resolve.md → the result), check, merge"},
+		{"merge", func(in *WorkflowInput) { in.Prompts = func(name string) bool { return name == "merge" } }, "resolve(merge.md → the result), check, merge"},
 		// A prompt of the workspace with the name of the stage.
 		{"qa", func(in *WorkflowInput) { in.Prompts = func(name string) bool { return name == "qa" } }, "qa(qa.md → the result)"},
 		{"dev", func(in *WorkflowInput) { in.Prompts = func(name string) bool { return name == "dev" } }, "dev(dev.md → the result), check"},
@@ -59,6 +60,9 @@ func TestBuiltIn(t *testing.T) {
 		}
 		if w.Check {
 			parts = append(parts, "check")
+		}
+		if w.Merge {
+			parts = append(parts, "merge")
 		}
 		got := strings.Join(parts, ", ")
 		if err != nil {

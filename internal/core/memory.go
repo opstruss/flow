@@ -5,7 +5,9 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -33,6 +35,8 @@ type Claim struct {
 	Workflow string          `json:"workflow"`
 	Attempt  int             `json:"attempt"`
 	Settings config.Resolved `json:"settings"`
+	// Identities are those that the stage acts as.
+	Identities Identities `json:"identities,omitzero"`
 	// Run is the id of the run of the stage: "" until the daemon gives it.
 	Run string `json:"run"`
 	// State is the state that the issue is in while the stage runs, and
@@ -56,6 +60,16 @@ type Claim struct {
 	Free bool   `json:"free"`
 }
 
+// Identities are the identities of the file that a stage acts as, or "" for
+// what it does not do.
+type Identities struct {
+	// Author writes code, pushes, opens pull requests, and answers reviews.
+	Author string `json:"author,omitempty"`
+	// Reviewer reviews pull requests, and Merger merges them.
+	Reviewer string `json:"reviewer,omitempty"`
+	Merger   string `json:"merger,omitempty"`
+}
+
 // Record is kv issue-<issue>: what an issue keeps from stage to stage,
 // until it is done.
 type Record struct {
@@ -72,6 +86,17 @@ type Record struct {
 	Blockers []string `json:"blockers,omitempty"`
 	// Scope are the repositories that its plan changes, or none for all.
 	Scope []string `json:"scope,omitempty"`
+	// Author and Reviewer are the identities that the issue keeps, from the
+	// first stage that acted as them.
+	Author   string `json:"author,omitempty"`
+	Reviewer string `json:"reviewer,omitempty"`
+	// Slug names the branches of the issue, and Repos hold what is published
+	// of each repository.
+	Slug  string               `json:"slug,omitempty"`
+	Repos map[string]Published `json:"repos,omitempty"`
+	// Fixes counts, for each stage, how often its last attempt went back to
+	// its agent for what may not be published.
+	Fixes map[string]int `json:"fixes,omitempty"`
 	// Judged is the stage and attempt whose result the counts hold, so that
 	// a finish that was cut off does not count it twice.
 	Judged string `json:"judged,omitempty"`
@@ -80,6 +105,43 @@ type Record struct {
 	// when the token limits count anew.
 	Since   time.Time `json:"since,omitzero"`
 	Granted time.Time `json:"granted,omitzero"`
+}
+
+// Published is what is published of a repository for an issue.
+type Published struct {
+	Branch string `json:"branch"`
+	// Head is the commit that the flow pushed last, and Pushed when.
+	Head   string    `json:"head,omitempty"`
+	Pushed time.Time `json:"pushed,omitzero"`
+	// Pull is the number of the pull request, and URL its address.
+	Pull   int    `json:"pull,omitzero"`
+	URL    string `json:"url,omitempty"`
+	Public bool   `json:"public,omitzero"`
+	// Reviewed is the commit that the reviewer reviewed last.
+	Reviewed string `json:"reviewed,omitempty"`
+	Merged   bool   `json:"merged,omitzero"`
+}
+
+// Pulls are the addresses of the pull requests of the issue.
+func (r Record) Pulls() []string {
+	urls := []string{}
+	for _, name := range slices.Sorted(maps.Keys(r.Repos)) {
+		if url := r.Repos[name].URL; url != "" {
+			urls = append(urls, url)
+		}
+	}
+	return urls
+}
+
+// With is the record with what is published of a repository.
+func (r Record) With(repo string, p Published) Record {
+	repos := maps.Clone(r.Repos)
+	if repos == nil {
+		repos = map[string]Published{}
+	}
+	repos[repo] = p
+	r.Repos = repos
+	return r
 }
 
 // judged names an attempt of a stage whose result was judged.

@@ -36,6 +36,7 @@ uses:
   identity: ../../plugins/identity
   skill: ../../plugins/skill
   runner: ../../plugins/runner
+  forge: ../../plugins/forge
 
 units:
   tracker:
@@ -145,6 +146,11 @@ tasks:
           blockers: ${{ each.value.blockers }}
           record: ${{ each.value.record }}
           before: ${{ each.value.before }}
+      - name: cleanup
+        task: cleanup-issue
+        for_each: ${{ steps.plan.outputs.cleanup }}
+        continue_on_error: true
+        with: {name: "${{ each.key }}", issue: "${{ each.value.issue }}", record: "${{ each.value.record }}", stopped: "${{ each.value.stopped }}"}
       - name: forget
         task: forget-issue
         for_each: ${{ steps.plan.outputs.forget }}
@@ -243,7 +249,11 @@ tasks:
         continue_on_error: true
         core.tell:
           issue: ${{ inputs.issue }}
-          facts: {state: stopped, stage: "${{ inputs.stopped.stage }}", run: "${{ inputs.stopped.run }}"}
+          facts:
+            state: stopped
+            stage: ${{ inputs.stopped.stage }}
+            run: ${{ inputs.stopped.run }}
+            pulls: ${{ kv('issue-' + inputs.issue.lowerAscii(), {}).?repos.orValue({}).transformList(k, v, v.?url.orValue('')).filter(u, u != '') }}
           config: ${{ inputs.config }}
           root: ${{ inputs.root }}
           credentials: ${{ inputs.credentials }}
@@ -267,13 +277,57 @@ tasks:
       - name: status
         core.tell:
           issue: ${{ inputs.issue }}
-          facts: {state: blocked, stage: "${{ inputs.stage }}", blockers: "${{ inputs.blockers }}"}
+          facts:
+            state: blocked
+            stage: ${{ inputs.stage }}
+            blockers: ${{ inputs.blockers }}
+            pulls: ${{ kv('issue-' + inputs.issue.lowerAscii(), {}).?repos.orValue({}).transformList(k, v, v.?url.orValue('')).filter(u, u != '') }}
           config: ${{ inputs.config }}
           root: ${{ inputs.root }}
           credentials: ${{ inputs.credentials }}
           tracker: ${{ units.tracker.outputs }}
       - name: record
         kv: {key: "issue-${{ inputs.issue.lowerAscii() }}", value: "${{ inputs.record }}", expect: "${{ inputs.before }}"}
+  # What fails here is tried again at the next tick, while the folder is
+  # there.
+  cleanup-issue:
+    description: Removes what is left here of an issue that is done, its folder and its branches
+    internal: true
+    concurrency: {group: "${{ inputs.issue.lowerAscii() }}"}
+    inputs:
+      name: {type: string, required: true}
+      issue: {type: string, required: true}
+      record: {type: object}
+      stopped: {type: object}
+    steps:
+      - id: folders
+        core.folders:
+          issue: ${{ inputs.issue }}
+          config: ${{ inputs.config }}
+          root: ${{ inputs.root }}
+      - name: worker
+        if: inputs.stopped.?worker.orValue('') != ''
+        continue_on_error: true
+        runner.release:
+          worker: ${{ inputs.stopped.worker }}
+          config: ${{ inputs.config }}
+      - name: runner
+        for_each: ${{ steps.folders.outputs.folders }}
+        runner.forget:
+          folder: ${{ each.value }}
+          config: ${{ inputs.config }}
+      - name: worktrees
+        task: git
+        for_each: ${{ inputs.config.repos }}
+        with: {repo: "${{ each.key }}", op: remove, issue: "${{ inputs.issue }}"}
+      - name: folder
+        core.remove:
+          issue: ${{ inputs.issue }}
+          config: ${{ inputs.config }}
+          root: ${{ inputs.root }}
+      - name: forget
+        task: forget-issue
+        with: {name: "${{ inputs.name }}", record: "${{ inputs.record }}", stopped: "${{ inputs.stopped }}"}
   forget-issue:
     description: Removes what kv keeps of an issue that is done
     internal: true
@@ -342,6 +396,7 @@ tasks:
   begin:
     description: Takes the claim of a stage, moves the issue to the working state, and makes its folders
     concurrency: {group: "${{ inputs.issue.lowerAscii() }}"}
+    timeout: 24h                # limits.step_timeout bounds the wait for checks
     inputs:
       issue: {type: string, required: true}
       stage: {type: string, required: true}
@@ -413,6 +468,16 @@ tasks:
         task: git
         for_each: ${{ inputs.config.repos }}
         with: {repo: "${{ each.key }}", op: worktree, issue: "${{ inputs.issue }}"}
+      # An agent reviews what passed its checks.
+      - id: checks
+        if: steps.begin.outputs.checks
+        forge.checks:
+          issue: ${{ inputs.issue }}
+          claim: ${{ kv('claim-' + inputs.issue.lowerAscii()) }}
+          record: ${{ kv('issue-' + inputs.issue.lowerAscii()) }}
+          config: ${{ inputs.config }}
+          root: ${{ inputs.root }}
+          credentials: ${{ inputs.credentials }}
       - name: folder
         core.folder:
           issue: ${{ inputs.issue }}
@@ -420,6 +485,9 @@ tasks:
           claim: ${{ kv('claim-' + inputs.issue.lowerAscii()) }}
           record: ${{ kv('issue-' + inputs.issue.lowerAscii()) }}
           steps: ${{ kv('step-' + inputs.issue.lowerAscii() + '-*') }}
+          rejected: ${{ steps.?checks.?outputs.?rejected.orValue('') }}
+          identities: ${{ units.identity.transformMap(k, v, v.outputs) }}
+          branches: ${{ units.repo.transformMap(k, v, v.outputs.?default_branch.orValue('')) }}
           config: ${{ inputs.config }}
           root: ${{ inputs.root }}
           credentials: ${{ inputs.credentials }}
@@ -439,7 +507,59 @@ tasks:
           claim: ${{ kv('claim-' + inputs.issue.lowerAscii()) }}
           config: ${{ inputs.config }}
           root: ${{ inputs.root }}
+      # A stage that merges has work for an agent only where there is a
+      # conflict, which is in the worktrees then.
+      - id: merge
+        if: steps.workflow.outputs.merge
+        forge.merge:
+          issue: ${{ inputs.issue }}
+          claim: ${{ kv('claim-' + inputs.issue.lowerAscii()) }}
+          record: ${{ kv('issue-' + inputs.issue.lowerAscii()) }}
+          identities: ${{ units.identity.transformMap(k, v, v.outputs) }}
+          branches: ${{ units.repo.transformMap(k, v, v.outputs.?default_branch.orValue('')) }}
+          tracker: ${{ units.tracker.outputs }}
+          config: ${{ inputs.config }}
+          root: ${{ inputs.root }}
+          credentials: ${{ inputs.credentials }}
+      - name: merged
+        if: steps.workflow.outputs.merge
+        kv: {key: "issue-${{ inputs.issue.lowerAscii() }}", value: "${{ steps.merge.outputs.record }}", expect: "${{ kv('issue-' + inputs.issue.lowerAscii()) }}"}
+      - name: waits
+        if: steps.?merge.?outputs.?cut.orValue('') != ''
+        retry: {attempts: 5, delay: 200ms}
+        kv:
+          key: claim-${{ inputs.issue.lowerAscii() }}
+          value: "${{ kv('claim-' + inputs.issue.lowerAscii()).transformMap(k, v, k == 'cut' ? steps.merge.outputs.cut : k == 'free' ? true : v) }}"
+          expect: ${{ kv('claim-' + inputs.issue.lowerAscii()) }}
+      - name: status
+        if: steps.?merge.?outputs.?cut.orValue('') != ''
+        continue_on_error: true
+        core.tell:
+          issue: ${{ inputs.issue }}
+          facts: ${{ steps.merge.outputs.facts }}
+          config: ${{ inputs.config }}
+          root: ${{ inputs.root }}
+          credentials: ${{ inputs.credentials }}
+          tracker: ${{ units.tracker.outputs }}
+      - name: later
+        if: steps.workflow.outputs.merge
+        assert: {that: "steps.merge.outputs.cut == ''", msg: "${{ steps.merge.outputs.cut }}"}
+      - name: conflict
+        if: steps.?merge.?outputs.?conflict.orValue(false)
+        core.folder:
+          issue: ${{ inputs.issue }}
+          stage: ${{ inputs.stage }}
+          claim: ${{ kv('claim-' + inputs.issue.lowerAscii()) }}
+          record: ${{ kv('issue-' + inputs.issue.lowerAscii()) }}
+          steps: ${{ kv('step-' + inputs.issue.lowerAscii() + '-*') }}
+          identities: ${{ units.identity.transformMap(k, v, v.outputs) }}
+          branches: ${{ units.repo.transformMap(k, v, v.outputs.?default_branch.orValue('')) }}
+          config: ${{ inputs.config }}
+          root: ${{ inputs.root }}
+          credentials: ${{ inputs.credentials }}
+          tracker: ${{ units.tracker.outputs }}
       - name: steps
+        if: "!steps.workflow.outputs.merge || steps.merge.outputs.conflict"
         task: step
         for_each: ${{ steps.workflow.outputs.steps }}
         with:
@@ -450,7 +570,7 @@ tasks:
           files: ${{ each.value.files }}
           result: ${{ each.value.result }}
       - name: check
-        if: steps.workflow.outputs.check
+        if: steps.workflow.outputs.check && (!steps.workflow.outputs.merge || steps.merge.outputs.conflict)
         task: check
         with: {issue: "${{ inputs.issue }}"}
   finish:
@@ -474,32 +594,146 @@ tasks:
           record: ${{ kv('issue-' + inputs.issue.lowerAscii()) }}
           stopped: ${{ kv('stopped-' + inputs.issue.lowerAscii()) }}
           steps: ${{ kv('step-' + inputs.issue.lowerAscii() + '-*') }}
+          identities: ${{ units.identity.transformMap(k, v, v.outputs) }}
+          branches: ${{ units.repo.transformMap(k, v, v.outputs.?default_branch.orValue('')) }}
           config: ${{ inputs.config }}
           root: ${{ inputs.root }}
           credentials: ${{ inputs.credentials }}
           tracker: ${{ units.tracker.outputs }}
+      - id: publish
+        if: steps.claim.outputs.mine && steps.finish.outputs.publish
+        task: publish
+        with: {issue: "${{ inputs.issue }}", stage: "${{ inputs.stage }}", end: "${{ steps.finish.outputs }}"}
+      - id: ended
+        if: steps.claim.outputs.mine
+        set: {as: "${{ steps.finish.outputs.publish ? steps.publish.outputs.end : steps.finish.outputs }}"}
       - name: stop
-        if: steps.claim.outputs.mine && steps.finish.outputs.end == 'stop'
+        if: steps.claim.outputs.mine && steps.ended.outputs.as.end == 'stop'
         task: stop-issue
         with:
           issue: ${{ inputs.issue }}
-          stopped: ${{ steps.finish.outputs.stopped }}
-          before: ${{ steps.finish.outputs.mark }}
+          stopped: ${{ steps.ended.outputs.as.stopped }}
+          before: ${{ steps.ended.outputs.as.mark }}
           claim: ${{ kv('claim-' + inputs.issue.lowerAscii()) }}
-          worker: "${{ steps.finish.outputs.keep ? '' : kv('claim-' + inputs.issue.lowerAscii()).?worker.orValue('') }}"
+          worker: "${{ steps.ended.outputs.as.keep ? '' : kv('claim-' + inputs.issue.lowerAscii()).?worker.orValue('') }}"
+      - name: again
+        if: steps.claim.outputs.mine && steps.ended.outputs.as.end == 'again'
+        task: again-stage
+        with:
+          issue: ${{ inputs.issue }}
+          again: ${{ steps.ended.outputs.as.again }}
+          record: ${{ steps.ended.outputs.as.record }}
+          before: ${{ steps.ended.outputs.as.before }}
+          facts: ${{ steps.ended.outputs.as.facts }}
       - name: end
-        if: steps.claim.outputs.mine && steps.finish.outputs.end == 'move'
+        if: steps.claim.outputs.mine && steps.ended.outputs.as.end == 'move'
         task: end-stage
         with:
           issue: ${{ inputs.issue }}
-          from: ${{ steps.finish.outputs.from }}
-          to: ${{ steps.finish.outputs.to }}
-          type: ${{ steps.finish.outputs.type }}
-          posts: ${{ steps.finish.outputs.posts }}
-          record: ${{ steps.finish.outputs.record }}
-          before: ${{ steps.finish.outputs.before }}
-          facts: ${{ steps.finish.outputs.facts }}
+          from: ${{ steps.ended.outputs.as.from }}
+          to: ${{ steps.ended.outputs.as.to }}
+          type: ${{ steps.ended.outputs.as.type }}
+          posts: ${{ steps.ended.outputs.as.posts }}
+          record: ${{ steps.ended.outputs.as.record }}
+          before: ${{ steps.ended.outputs.as.before }}
+          facts: ${{ steps.ended.outputs.as.facts }}
           worker: "${{ kv('claim-' + inputs.issue.lowerAscii()).?worker.orValue('') }}"
+  # Each part can run again: a commit that is there is not made twice, and
+  # neither is a pull request, a review, or an answer.
+  publish:
+    description: Publishes what a stage left, as branches, pull requests, reviews, and answers to reviews
+    internal: true
+    concurrency: {group: "${{ inputs.issue.lowerAscii() }}"}
+    inputs:
+      issue: {type: string, required: true}
+      stage: {type: string, required: true}
+      end: {type: object, required: true}
+    outputs:
+      end: {type: object, value: "${{ steps.published.outputs.end }}"}
+    steps:
+      # The names are in kv before anything has them.
+      - name: names
+        kv: {key: "issue-${{ inputs.issue.lowerAscii() }}", value: "${{ inputs.end.named }}", expect: "${{ inputs.end.before }}"}
+      - id: push
+        task: git
+        for_each: ${{ inputs.end.work.publications }}
+        with: {repo: "${{ each.key }}", op: publish, issue: "${{ inputs.issue }}", publication: "${{ each.value }}"}
+      - id: pull
+        for_each: ${{ inputs.end.work.publications.transformMap(k, v, steps.push[k].outputs.refused == '', v) }}
+        forge.pull:
+          issue: ${{ inputs.issue }}
+          repo: ${{ each.key }}
+          publication: ${{ each.value }}
+          claim: ${{ kv('claim-' + inputs.issue.lowerAscii()) }}
+          record: ${{ kv('issue-' + inputs.issue.lowerAscii()) }}
+          config: ${{ inputs.config }}
+          root: ${{ inputs.root }}
+          credentials: ${{ inputs.credentials }}
+      - id: review
+        for_each: ${{ inputs.end.work.reviews }}
+        forge.review:
+          issue: ${{ inputs.issue }}
+          repo: ${{ each.key }}
+          review: ${{ each.value }}
+          claim: ${{ kv('claim-' + inputs.issue.lowerAscii()) }}
+          record: ${{ kv('issue-' + inputs.issue.lowerAscii()) }}
+          config: ${{ inputs.config }}
+          root: ${{ inputs.root }}
+          credentials: ${{ inputs.credentials }}
+      - name: replies
+        if: size(inputs.end.work.replies) > 0 && steps.push.all(k, v, v.outputs.refused == '')
+        forge.reply:
+          issue: ${{ inputs.issue }}
+          replies: ${{ inputs.end.work.replies }}
+          claim: ${{ kv('claim-' + inputs.issue.lowerAscii()) }}
+          record: ${{ kv('issue-' + inputs.issue.lowerAscii()) }}
+          config: ${{ inputs.config }}
+          root: ${{ inputs.root }}
+          credentials: ${{ inputs.credentials }}
+      - id: published
+        core.published:
+          issue: ${{ inputs.issue }}
+          stage: ${{ inputs.stage }}
+          claim: ${{ kv('claim-' + inputs.issue.lowerAscii()) }}
+          record: ${{ kv('issue-' + inputs.issue.lowerAscii()) }}
+          end: ${{ inputs.end }}
+          pushed: ${{ steps.push.transformMap(k, v, v.outputs) }}
+          pulls: ${{ steps.pull.transformMap(k, v, v.outputs) }}
+          reviews: ${{ steps.review.transformMap(k, v, v.outputs) }}
+          config: ${{ inputs.config }}
+          root: ${{ inputs.root }}
+      - name: record
+        kv: {key: "issue-${{ inputs.issue.lowerAscii() }}", value: "${{ steps.published.outputs.record }}", expect: "${{ steps.published.outputs.before }}"}
+  again-stage:
+    description: Has the last step of a stage go on, in the run that dispatch starts next
+    internal: true
+    concurrency: {group: "${{ inputs.issue.lowerAscii() }}"}
+    inputs:
+      issue: {type: string, required: true}
+      again: {type: object, required: true}
+      record: {type: object, required: true}
+      before: {type: object}
+      facts: {type: object, required: true}
+    steps:
+      - name: record
+        kv: {key: "issue-${{ inputs.issue.lowerAscii() }}", value: "${{ inputs.record }}", expect: "${{ inputs.before }}"}
+      - name: step
+        kv: {key: "${{ inputs.again.key }}", value: "${{ inputs.again.step }}", expect: "${{ inputs.again.before }}"}
+      - name: claim
+        retry: {attempts: 5, delay: 200ms}
+        kv:
+          key: claim-${{ inputs.issue.lowerAscii() }}
+          value: "${{ kv('claim-' + inputs.issue.lowerAscii()).transformMap(k, v, k == 'cut' ? inputs.again.cut : k == 'free' ? true : v) }}"
+          expect: ${{ kv('claim-' + inputs.issue.lowerAscii()) }}
+      - name: status
+        continue_on_error: true
+        core.tell:
+          issue: ${{ inputs.issue }}
+          facts: ${{ inputs.facts }}
+          config: ${{ inputs.config }}
+          root: ${{ inputs.root }}
+          credentials: ${{ inputs.credentials }}
+          tracker: ${{ units.tracker.outputs }}
   end-stage:
     description: Moves the issue of a stage that ended, and drops its claim
     internal: true
@@ -774,11 +1008,23 @@ tasks:
       repo: {type: string, required: true}
       op: {type: string, required: true}
       issue: {type: string, required: true}
-    core.git:
-      repo: ${{ inputs.repo }}
-      op: ${{ inputs.op }}
-      issue: ${{ inputs.issue }}
-      default_branch: ${{ units.repo[inputs.repo].outputs.?default_branch.orValue('') }}
-      config: ${{ inputs.config }}
-      root: ${{ inputs.root }}
-      credentials: ${{ inputs.credentials }}
+      publication: {type: object}
+    outputs:
+      head: {value: "${{ steps.git.outputs.head }}"}
+      others: {type: integer, value: "${{ steps.git.outputs.others }}"}
+      refused: {value: "${{ steps.git.outputs.refused }}"}
+    steps:
+      - id: git
+        core.git:
+          repo: ${{ inputs.repo }}
+          op: ${{ inputs.op }}
+          issue: ${{ inputs.issue }}
+          publication: ${{ inputs.publication }}
+          default_branch: ${{ units.repo[inputs.repo].outputs.?default_branch.orValue('') }}
+          claim: ${{ kv('claim-' + inputs.issue.lowerAscii()) }}
+          record: ${{ kv('issue-' + inputs.issue.lowerAscii()) }}
+          identities: ${{ units.identity.transformMap(k, v, v.outputs) }}
+          tracker: ${{ units.tracker.outputs }}
+          config: ${{ inputs.config }}
+          root: ${{ inputs.root }}
+          credentials: ${{ inputs.credentials }}

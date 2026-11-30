@@ -85,7 +85,7 @@ stages:
   - {name: review, queue: ready_review, working: in_review, role: reviewer,
      pass: merge_approval, fail: changes_requested}
   - {name: merge, kind: merge, queue: ready_merge, working: merging, role: resolver,
-     pass: done, conflict: ready_review}
+     pass: done, fail: changes_requested, conflict: ready_review}
 
 defaults:
   type: feature

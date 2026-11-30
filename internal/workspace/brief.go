@@ -32,10 +32,12 @@ type Step struct {
 	// when that is the result of the stage as well.
 	Files  []string
 	Result bool
-	// Scope are the repositories of the plan, or none for all, and Bases
-	// the branches that the repositories are on.
-	Scope []string
-	Bases map[string]string
+	// Scope are the repositories of the plan, or none for all, Bases the
+	// branches that their changes go to, and Branches those of the issue,
+	// where it has one.
+	Scope    []string
+	Bases    map[string]string
+	Branches map[string]string
 	// Before is the work on the step before this time.
 	Before []core.StepWork
 }
@@ -183,6 +185,11 @@ var documentSays = map[string]string{
 	"spec.md":     "what the product should do",
 	"plan.md":     "how the change is made",
 	"tasks.md":    "the tasks of the change, with a mark at each that is done",
+	"findings.md": "what people, reviews, and checks found in the change",
+	"diff.md":     "the change, with its patches in `diff/`, and what is new in it",
+	"checks.md":   "the checks of the pull requests",
+	"threads.md":  "the threads that you began on the change, with what was answered",
+	"conflict.md": "the files that conflict with what was merged meanwhile",
 }
 
 // brief is what AGENTS.md of a step is made of.
@@ -192,11 +199,18 @@ func (r Role) brief(root *os.Root, k kept, s Step) (template.Brief, error) {
 		Write: role.Code == "write", Protect: r.Config.Protect, Result: s.Result, Rejects: r.Stage.Fail != "", Planning: r.plans(), Files: s.Files}
 	if s.Result {
 		_, b.Comment = role.Can["comment"]
+		if _, ok := role.Can["review"]; ok {
+			b.Reviews = k.Pulls
+		}
+		if _, ok := role.Can["reply"]; ok {
+			b.Reply = len(k.Threads) > 0
+		}
 	}
 	if b.Planning && k.Type == "" {
 		b.Types = slices.Sorted(maps.Keys(r.Config.Types))
 	}
-	if b.Write && s.Result {
+	// What a merge publishes says itself.
+	if b.Write && s.Result && r.Stage.Kind != "merge" {
 		b.Change = r.briefChange(k)
 	}
 	var err error
@@ -213,7 +227,7 @@ func (r Role) brief(root *os.Root, k kept, s Step) (template.Brief, error) {
 	for _, name := range slices.Sorted(maps.Keys(r.Config.Repos)) {
 		repo := r.Config.Repos[name]
 		out := len(s.Scope) > 0 && !slices.Contains(s.Scope, name)
-		br := template.BriefRepo{Name: name, Dir: r.RepoDir(r.Issue, name), Base: s.Bases[name], Check: commandLine(repo.Check), Out: out}
+		br := template.BriefRepo{Name: name, Dir: r.RepoDir(r.Issue, name), Base: s.Bases[name], Branch: s.Branches[name], Check: commandLine(repo.Check), Out: out}
 		if b.Write && !out {
 			br.Setup = commandLine(repo.Setup)
 		}
@@ -275,11 +289,15 @@ func (r Role) documents(root *os.Root) ([]template.BriefFile, error) {
 		case d.IsDir() || !d.Type().IsRegular() || slices.Contains([]string{answersFile, earlierFile, core.ResultFile}, rel):
 			return nil
 		}
-		docs = append(docs, template.BriefFile{Path: rel, What: cmp.Or(documentSays[rel], "a document of the issue")})
+		// The patches are of diff.md.
+		if strings.HasSuffix(rel, ".patch") && strings.HasPrefix(rel, "diff/") {
+			return nil
+		}
+		docs = append(docs, template.BriefFile{Path: rel, What: cmp.Or(documentSays[rel], r.templateSays(rel), "a document of the issue")})
 		return nil
 	})
 	// Those that the flow knows come first, in the order of their use.
-	order := []string{"issue.md", "comments.md", "board.md", "spec.md", "plan.md", "tasks.md"}
+	order := []string{"issue.md", "comments.md", "board.md", "conflict.md", "findings.md", "diff.md", "checks.md", "threads.md", "spec.md", "plan.md", "tasks.md"}
 	rank := func(d template.BriefFile) int {
 		if i := slices.Index(order, d.Path); i >= 0 {
 			return i
@@ -288,6 +306,19 @@ func (r Role) documents(root *os.Root) ([]template.BriefFile, error) {
 	}
 	slices.SortStableFunc(docs, func(a, b template.BriefFile) int { return cmp.Compare(rank(a), rank(b)) })
 	return docs, err
+}
+
+// templateSays says what the document with a template of a repository is.
+func (r Role) templateSays(rel string) string {
+	for name := range r.Config.Repos {
+		switch rel {
+		case PullTemplateDoc(name):
+			return "the template of pull requests of `" + name + "`"
+		case CommitTemplateDoc(name):
+			return "how commits of `" + name + "` are written"
+		}
+	}
+	return ""
 }
 
 // languages are the languages of what the role writes.
@@ -309,14 +340,20 @@ func (r Role) languages() []template.BriefLanguage {
 
 // briefChange says what the step may propose for what is published.
 func (r Role) briefChange(k kept) *template.BriefChange {
-	c := &template.BriefChange{SlugMost: core.SlugMost, SubjectMax: r.Config.Git.SubjectMax}
-	if t := r.Config.Types[cmp.Or(k.Type, r.Config.Defaults.Type)]; t != nil {
+	c := &template.BriefChange{SlugMost: core.SlugMost, SubjectMax: r.Config.Git.SubjectMax, Named: k.Named}
+	if prefix := core.Prefix(r.Config, k.Type); prefix != "" {
 		// The flow puts "prefix: " before it.
-		c.SubjectMax -= len(t.Prefix) + 2
+		c.SubjectMax -= len(prefix) + 2
 	}
 	for _, name := range slices.Sorted(maps.Keys(r.Config.Repos)) {
 		if p := r.Config.Repos[name].Git.SubjectPattern; p != "" {
 			c.Patterns = append(c.Patterns, template.BriefPattern{Repo: name, Pattern: p})
+		}
+		if doc := CommitTemplateDoc(name); slices.Contains(k.Given, doc) {
+			c.Commits = append(c.Commits, template.BriefPattern{Repo: name, Pattern: doc})
+		}
+		if doc := PullTemplateDoc(name); slices.Contains(k.Given, doc) {
+			c.Pulls = append(c.Pulls, template.BriefPattern{Repo: name, Pattern: doc})
 		}
 	}
 	return c
@@ -336,6 +373,7 @@ func example(b template.Brief) (string, error) {
 		Scope   []string     `json:"scope,omitempty"`
 		Type    string       `json:"issue_type,omitempty"`
 		Change  *core.Change `json:"change,omitempty"`
+		Actions []any        `json:"actions,omitempty"`
 	}{Verdict: core.Pass, Summary: "…"}
 	if b.Planning {
 		e.Scope = []string{"…"}
@@ -343,8 +381,21 @@ func example(b template.Brief) (string, error) {
 			e.Type = "…"
 		}
 	}
-	if b.Change != nil {
+	switch {
+	case b.Change == nil:
+	case b.Change.Named:
+		e.Change = &core.Change{Repos: map[string]*core.RepoChange{"…": {Subject: "…", Body: "…"}}}
+	default:
 		e.Change = &core.Change{Slug: "…", Repos: map[string]*core.RepoChange{"…": {Subject: "…", Body: "…", PRBody: "…"}}}
+	}
+	for _, name := range b.Reviews {
+		e.Actions = append(e.Actions, struct {
+			Type     string              `json:"type"`
+			Repo     string              `json:"repo"`
+			Body     string              `json:"body"`
+			Comments []core.ReviewRemark `json:"comments"`
+			Resolve  []string            `json:"resolve"`
+		}{"review", name, "…", []core.ReviewRemark{{Path: "…", Line: 12, Side: "RIGHT", Body: "…"}}, []string{}})
 	}
 	return indented(e)
 }
@@ -354,8 +405,8 @@ func indented(v any) (string, error) {
 	return string(b), err
 }
 
-// Bases are the branches that the repositories are on: their base, or the
-// default branch that opstruss up read.
+// Bases are the branches that changes of the repositories go to: their base,
+// or the default branch that opstruss up read.
 func Bases(cfg *config.Config, branches map[string]string) map[string]string {
 	bases := map[string]string{}
 	for name, repo := range cfg.Repos {

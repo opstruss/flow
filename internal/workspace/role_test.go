@@ -475,8 +475,10 @@ func TestGuard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := writeJSON(f.dirs.refsFile("source"), refs); err != nil {
-		t.Fatal(err)
+	for ref, commit := range refs {
+		if err := f.dirs.keepRef("source", ref, "", commit); err != nil {
+			t.Fatal(err)
+		}
 	}
 	check(dev)
 	// The clone of a person has refs of theirs.

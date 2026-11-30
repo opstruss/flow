@@ -19,6 +19,7 @@ inputs:
 outputs:
   digest: {type: string, description: 'The digest of what up applied of opstruss-flow.yaml'}
   login: {type: string, description: 'The login of the account'}
+  email: {type: string, description: 'The address that its commits carry, for an identity without git'}
 tasks:
   plan:
     run: [opstruss-flow, plugin, --catalog, 0.0.1-dev, identity, plan]

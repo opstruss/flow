@@ -64,6 +64,35 @@ func (d Dirs) OwnDir(issue string) string { return filepath.Join(d.IssueDir(issu
 // SpecsDir is the official record of an issue, in the workspace.
 func (d Dirs) SpecsDir(issue string) string { return filepath.Join(d.Root, "specs", issue) }
 
+// archiveDir is the folder of the official records of issues that are over.
+const archiveDir = "archive"
+
+// Archive puts the official record of an issue in the archive, next to
+// those that are there of an issue that was over before.
+func (d Dirs) Archive(issue string) error {
+	from := d.SpecsDir(issue)
+	if _, err := os.Lstat(from); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	dir := filepath.Join(d.Root, "specs", archiveDir)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	for n := 1; ; n++ {
+		to := filepath.Join(dir, issue)
+		if n > 1 {
+			to += "-" + strconv.Itoa(n)
+		}
+		if _, err := os.Lstat(to); errors.Is(err, fs.ErrNotExist) {
+			return os.Rename(from, to)
+		} else if err != nil {
+			return err
+		}
+	}
+}
+
 // holder is who holds the lock of an issue, in its file.
 type holder struct {
 	Run   string `json:"run"`

@@ -125,12 +125,18 @@ func (k *tick) run() (out struct {
 // extra, and reads its outputs into out.
 func (k *tick) task(name string, extra map[string]any, out any) (log string, code int) {
 	k.t.Helper()
+	return k.taskOf("core", name, extra, out)
+}
+
+// taskOf runs a task of another plugin.
+func (k *tick) taskOf(plugin, name string, extra map[string]any, out any) (log string, code int) {
+	k.t.Helper()
 	in := maps.Clone(k.in)
 	maps.Copy(in, extra)
 	inputs(k.t, in)
 	file := filepath.Join(k.t.TempDir(), "output")
 	k.t.Setenv("OPSTRUSS_OUTPUT", file)
-	code, log = call("--catalog", version.Version, "core", name)
+	code, log = call("--catalog", version.Version, plugin, name)
 	if code == 0 && out != nil {
 		b, err := os.ReadFile(file)
 		if err != nil {
@@ -245,6 +251,26 @@ func TestDispatchQuiet(t *testing.T) {
 	}
 	if _, err := os.Stat(args); err == nil {
 		t.Error("opstruss ran without a claim")
+	}
+}
+
+// TestDispatchFinishFailed goes on with a stage whose run failed while it
+// finished, and says why once it did too often.
+func TestDispatchFinishFailed(t *testing.T) {
+	for resumes, want := range map[int]string{0: "ENG-1: resume dev, attempt 1,", 3: "ENG-1: stop dev"} {
+		k := newTick(t)
+		k.linear.Edit(func(d *lineartest.Data) { d.Add("ENG-1", "in_progress", "flow:run") })
+		k.runs = `{"stack":"default","runs":[{"run":"20261129T100000Z-aaaa","status":"finished","outcome":"failure","exit_code":1}]}`
+		k.opstruss()
+		k.in["claims"] = map[string]any{"claim-eng-1": core.Claim{V: 1, Issue: "ENG-1", Stage: "dev", Workflow: "builtin", Attempt: 1,
+			Run: "20261129T100000Z-aaaa", State: "in_progress", Started: time.Now().Add(-time.Hour), Resumes: resumes}}
+		if err := writeEnding(k.dirs(), "ENG-1", ending{Run: "20261129T100000Z-aaaa", Task: "git", Reason: "git push: no route to host"}); err != nil {
+			t.Fatal(err)
+		}
+		_, log, code := k.run()
+		if code != 0 || !strings.Contains(log, want) || !strings.Contains(log, "git: git push: no route to host") {
+			t.Errorf("exit %d: %s", code, log)
+		}
 	}
 }
 

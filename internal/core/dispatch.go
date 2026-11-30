@@ -4,6 +4,7 @@
 package core
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"slices"
@@ -72,6 +73,8 @@ type Input struct {
 	// Documents gives the documents that specs/<issue>/ of the workspace
 	// holds.
 	Documents func(issue string) map[string]bool
+	// Logins are the accounts of the identities, as opstruss up found them.
+	Logins map[string]string
 	// Stale names the parts of the file that differ from what opstruss up
 	// applied; while there are any, nothing is claimed.
 	Stale []string
@@ -127,6 +130,8 @@ type Action struct {
 	Workflow string          `json:"workflow,omitempty"`
 	Attempt  int             `json:"attempt,omitzero"`
 	Settings config.Resolved `json:"settings,omitzero"`
+	// Identities are those that the stage acts as.
+	Identities Identities `json:"identities,omitzero"`
 	// Resumes counts how often the attempt ended before its stage did and
 	// went on, this time included. The end of the daemon or the machine
 	// does not count.
@@ -247,7 +252,7 @@ func Plan(in Input) []Action {
 					resumes++
 				}
 				acts = append(acts, Action{Kind: Resume, Issue: key, Stage: cl.Stage, Workflow: cl.Workflow,
-					Attempt: cl.Attempt, Settings: cl.Settings, State: cl.State, Resumes: resumes, Worker: cl.Worker, Reason: cl.Cut})
+					Attempt: cl.Attempt, Settings: cl.Settings, Identities: cl.Identities, State: cl.State, Resumes: resumes, Worker: cl.Worker, Reason: cl.Cut})
 				held++
 			}
 			continue
@@ -416,6 +421,9 @@ func (c *configView) prepare(a Action, is Issue, in Input) Action {
 		return Action{Kind: Hold, Issue: a.Issue, Stage: a.Stage, Reason: in.pausedReason(r.Agent)}
 	}
 	a.Settings = r
+	if a.Identities, err = c.identities(st, is.Profile, in.Records[a.Issue], in.Logins); err != nil {
+		return Action{Kind: Stop, Issue: a.Issue, Stage: a.Stage, Reason: err.Error()}
+	}
 	a.Workflow = "builtin"
 	if t := c.Types[typ]; t != nil && t.Workflows[st.Name] != "" {
 		a.Workflow = t.Workflows[st.Name]
@@ -435,6 +443,39 @@ func (c *configView) prepare(a Action, is Issue, in Input) Action {
 		}
 	}
 	return a
+}
+
+// identities are those that a stage acts as, for an issue with a profile. An
+// issue keeps its author and its reviewer, since a reviewer who changes
+// leaves a request for changes that goes on blocking the merge. The account
+// that reviews is not the one that wrote the code.
+func (c *configView) identities(st *config.Stage, profile string, rec Record, logins map[string]string) (Identities, error) {
+	var ids Identities
+	role := c.Roles[st.Role]
+	author := cmp.Or(rec.Author, c.IdentityFor("author", profile))
+	if role.Code == "write" || can(role, "reply") || st.Kind == "merge" {
+		ids.Author = author
+	}
+	if can(role, "review") {
+		ids.Reviewer = cmp.Or(rec.Reviewer, c.IdentityFor("reviewer", profile))
+	}
+	if st.Kind == "merge" {
+		ids.Merger = c.IdentityFor("merger", profile)
+	}
+	for _, name := range []string{ids.Author, ids.Reviewer, ids.Merger} {
+		if name != "" && c.Identities[name] == nil {
+			return ids, fmt.Errorf("the identity %s of the issue is not in identities any more", name)
+		}
+	}
+	if ids.Reviewer != "" && author != "" {
+		switch a, r := logins[author], logins[ids.Reviewer]; {
+		case author == ids.Reviewer:
+			return ids, fmt.Errorf("the identity %s wrote the code of the issue, and cannot review it", author)
+		case a != "" && strings.EqualFold(a, r):
+			return ids, fmt.Errorf("the identities %s and %s are both the account %s, which cannot review its own code", author, ids.Reviewer, a)
+		}
+	}
+	return ids, nil
 }
 
 // cutOff is why an issue stops whose stage was resumed as often as the

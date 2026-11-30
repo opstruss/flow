@@ -89,8 +89,12 @@ func coreBuiltin(c *Call) error {
 	if err != nil {
 		return err
 	}
+	when := ""
+	if w.Merge {
+		when = "for a conflict, "
+	}
 	for _, s := range w.Steps {
-		c.logf("step %s: %s", s.ID, cmp.Or(s.Skill, "the prompt "+s.Prompt))
+		c.logf("%sstep %s: %s", when, s.ID, cmp.Or(s.Skill, "the prompt "+s.Prompt))
 	}
 	return c.WriteOutputs(w)
 }
@@ -238,9 +242,8 @@ func coreStep(c *Call) error {
 		}
 		out.Start.FollowUp = &runner.FollowUp{Worker: worker, Subject: "Go on with " + out.Start.Title, Body: body}
 	}
-	s := t.claim.Settings
-	out.Facts = map[string]string{"state": "running", "stage": stageFact(t.claim), "step": in.ID, "run": t.run,
-		"agent": strings.TrimSpace(s.Agent + " " + s.Model + " " + s.Effort), "tokens": core.TokensText(t.cfg, steps)}
+	out.Facts = t.facts("running")
+	out.Facts["step"], out.Facts["tokens"], out.Facts["ignored"] = in.ID, core.TokensText(t.cfg, steps), role.Ignored()
 	return c.WriteOutputs(out)
 }
 
@@ -259,8 +262,14 @@ func (c *Call) beginStep(t stageTask, in stepInput, step core.Step) error {
 	if err != nil {
 		return err
 	}
+	branches := map[string]string{}
+	for name, pub := range t.rec.Repos {
+		if pub.Head != "" && !pub.Merged {
+			branches[name] = pub.Branch
+		}
+	}
 	return t.role().Begin(workspace.Step{ID: in.ID, Skill: in.Skill, Kind: t.claim.Settings.Kind, Text: text, Instructions: in.Instructions,
-		Files: in.Files, Result: in.Result, Scope: t.rec.Scope, Bases: bases, Before: step.Work[:len(step.Work)-1]})
+		Files: in.Files, Result: in.Result, Scope: t.rec.Scope, Bases: bases, Branches: branches, Before: step.Work[:len(step.Work)-1]})
 }
 
 // stepEnded are the outputs of step-end.

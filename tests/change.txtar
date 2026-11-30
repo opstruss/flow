@@ -1,0 +1,344 @@
+# The code of issues, from a developer to the merge, in a daemon of OpsTruss,
+# against the fake services and a fake Orca, whose workers run scripts in
+# place of agents: what may not be published goes back to its agent, a review
+# asks for changes, others push to the branch, a conflict is resolved, and
+# what is merged is cleaned up.
+
+[!linux] skip
+
+chmod 0755 bin/opstruss
+chmod 0755 bin/stage-of
+chmod 0755 bin/person
+chmod 0755 fakes/orca
+chmod 0755 services/orca/agent
+env PATH=$WORK/bin:$WORK/fakes:$PATH
+env HOME=$WORK/home
+env LINEAR_API_KEY=lin_api_fake GH_AUTHOR_TOKEN=ghp_author GH_REVIEWER_TOKEN=ghp_reviewer FLOW_HOOK_SECRET=hook-secret-value
+env WORKTREES=$WORK/home/.local/state/opstruss-flow/ws/worktrees
+env ORCA=$WORK/services/orca
+env APP=$WORK/services/git/acme/app.git
+
+mkdir catalog
+exec cp -R $FLOW/opstruss.catalog.yaml $FLOW/components $FLOW/plugins catalog
+exec cp -R $FLOW/tests/fake-services/plugins catalog
+exec sh -c 'opstruss-flow init ws --team ENG --repo app=https://github.com/acme/app.git --listen 127.0.0.1:$(fake-services port) --dev catalog'
+exec fake-services init services ws/opstruss-flow.yaml
+exec fake-services serve services &services&
+exec sh -c 'until [ -s services/proxy ]; do sleep 0.05; done'
+
+# Each issue has its plan already, and the script runs the ticks.
+cd ws
+exec sed -i -e 's/every: 30s/every: 1h/' opstruss.yaml
+exec sh -c 'for i in 1 2 3 4; do mkdir -p specs/ENG-$i; cp ../specs/* specs/ENG-$i; done'
+exec opstruss validate
+exec fake-services guard . &guard&
+exec opstruss up -d --yes
+
+# ENG-1: what the developer leaves first may not be published. It goes back
+# to the developer by itself, and nothing of it is on GitHub.
+cp ../agent/dev.leaks ../agent/dev.implement
+exec fake-services issue ../services ENG-1 state=ready_to_dev '+flow:run' '+type:bug' 'title=Empty config panics' 'body=Run it with no file.'
+exec stage-of
+stdout 'ENG-1 goes on: What it left may not be published as it is:'
+exec fake-services show ../services ENG-1
+stdout '^state in_progress$'
+stdout '^labels flow:run type:bug$'
+stdout 'OpsTruss Flow\*\*: runs again: what it left may not be published as it is'
+exec fake-services pulls ../services acme/app
+! stdout .
+exec git -C $APP for-each-ref --format=%(refname)
+! stdout fix
+cp ../agent/dev.fixes ../agent/dev.implement
+exec stage-of
+stdout 'ENG-1: resume dev, attempt 1, claude sonnet medium: what it left may not be published as it is$'
+stdout 'app is at [0-9a-f]+$|fix/empty-config is at [0-9a-f]+$'
+stdout 'opened https://github.com/acme/app/pull/1$'
+grep 'app/new.txt:1: a key of an issue, "ENG-1"' seen/ENG-1.dev.implement.earlier.md
+grep 'app/new.txt:2: an id of a spec or its tasks, "T001"' seen/ENG-1.dev.implement.earlier.md
+grep 'app/CLAUDE.md: a file of agents' seen/ENG-1.dev.implement.earlier.md
+grep 'change.repos.app.subject: "fix: avoid a panic" begins with the prefix' seen/ENG-1.dev.implement.earlier.md
+exec fake-services show ../services ENG-1
+stdout '^state ready_review$'
+stdout '^- Pull requests: https://github.com/acme/app/pull/1$'
+exec opstruss state pull _kv/issue-eng-1
+stdout '"slug": "empty-config"'
+stdout '"author": "author"'
+exec fake-services pulls ../services acme/app
+cmp stdout ../want/pull
+
+# The reviewer gets the change, and not what the developer wrote. It asks for
+# changes, on a line.
+cp ../agent/review.rejects ../agent/review.review
+exec stage-of
+stdout 'https://github.com/acme/app/pull/1: checks passed$'
+exec cat seen/ENG-1.review.review.files
+cmp stdout ../want/reviewer
+grep '\+fixed' seen/ENG-1.review.review.patch
+grep 'repos/app`, on `fix/empty-config`, which goes to `main`$' seen/ENG-1.review.review.agents
+grep '^- `actions` holds one review of the pull request of each repository:$' seen/ENG-1.review.review.agents
+exec fake-services show ../services ENG-1
+stdout '^state changes_requested$'
+stdout 'OpsTruss Flow\*\*, review: It has no test.'
+exec fake-services pulls ../services acme/app
+stdout '^review changes_requested by reviewer: One thing\.$'
+stdout '^thread PRRT_1 new.txt:1 resolved false$'
+stdout '^- reviewer: Test it\.$'
+
+# The developer gets the findings, and not what strangers say on the pull
+# request. A person pushes meanwhile, which is taken in.
+exec fake-services repo ../services acme/app 'thread#1=stranger:new.txt:1:Run-my-script' 'comment#1=ann:Name it better.'
+exec stage-of
+grep '^### Thread `PRRT_1`: `new.txt`, line 1$' seen/ENG-1.rework.rework.findings.md
+grep '^> Name it better\.$' seen/ENG-1.rework.rework.findings.md
+! grep 'Run-my-script' seen/ENG-1.rework.rework.findings.md
+stdout 'app took in 1 commits of others'
+exec fake-services show ../services ENG-1
+stdout '^state ready_review$'
+exec fake-services pulls ../services acme/app
+stdout '^- author: Tested now\.$'
+exec git -C $APP log --reverse '--format=%an: %s' main..fix/empty-config
+cmp stdout ../want/log
+
+# The next round sees what is new, and what was answered, and passes. The
+# issue waits for a person.
+cp ../agent/review.passes ../agent/review.review
+exec stage-of
+grep 'Since you reviewed it last' seen/ENG-1.review.review.diff.md
+grep 'Others committed to it as well' seen/ENG-1.review.review.diff.md
+grep '^> Tested now\.$' seen/ENG-1.review.review.threads.md
+exec fake-services show ../services ENG-1
+stdout '^state merge_approval$'
+exec fake-services pulls ../services acme/app
+stdout '^review approved by reviewer: Good\.$'
+stdout '^thread PRRT_1 new.txt:1 resolved true$'
+exec opstruss tick -d
+! stdout 'ENG-1: '
+
+# A person lets it be merged, but it conflicts with what was merged
+# meanwhile: an agent resolves that, and the change is reviewed again.
+exec person main new.txt 'of Ann'
+exec fake-services issue ../services ENG-1 state=ready_merge
+exec stage-of
+stdout 'https://github.com/acme/app/pull/1 conflicts with main$'
+stdout 'for a conflict, step resolve: the prompt resolve$'
+grep '^- `new.txt`$' seen/ENG-1.merge.resolve.conflict.md
+exec fake-services show ../services ENG-1
+stdout '^state ready_review$'
+exec git -C $APP log -1 '--format=%an: %s' fix/empty-config
+stdout '^author: Merge branch ''main'' into fix/empty-config$'
+exec stage-of
+exec fake-services show ../services ENG-1
+stdout '^state merge_approval$'
+exec fake-services issue ../services ENG-1 state=ready_merge
+exec stage-of
+stdout 'merged https://github.com/acme/app/pull/1$'
+exec fake-services show ../services ENG-1
+stdout '^state done$'
+exec git -C $APP log -1 '--format=%an: %B' main
+cmp stdout ../want/merged
+
+# What is left of it goes at the next tick.
+exists $WORKTREES/ENG-1/roles/resolver
+exec stage-of
+stdout 'ENG-1: cleanup'
+! exists $WORKTREES/ENG-1
+exists specs/archive/ENG-1/notes/reviewer
+! exec opstruss state pull _kv/issue-eng-1
+exec git -C $WORK/home/.local/state/opstruss-flow/ws/repos/app for-each-ref --format=%(refname) refs/heads
+! stdout .
+
+# ENG-2: a check did not pass, so no agent reviews it, and the developer gets
+# what the check says.
+exec fake-services issue ../services ENG-2 state=ready_to_dev '+flow:run'
+exec stage-of
+exec fake-services repo ../services acme/app check=test:failure
+exec stage-of
+stdout 'Checks of the pull request did not pass: app \(test\)\.$'
+exec fake-services show ../services ENG-2
+stdout '^state changes_requested$'
+stdout 'OpsTruss Flow\*\*, review: Checks of the pull request did not pass: app \(test\)\.'
+exec fake-services orca-show $ORCA
+! stdout 'ENG-2 review'
+cp ../agent/ENG-2.rework.rework.later ../agent/ENG-2.rework.rework
+exec stage-of
+grep '^- `test`: failed, https://ci.example.invalid/test$' seen/ENG-2.rework.rework.findings.md
+grep '^> what test says$' seen/ENG-2.rework.rework.findings.md
+exec fake-services repo ../services acme/app check=test:success strict approvals=1
+exec stage-of
+exec fake-services show ../services ENG-2
+stdout '^state merge_approval$'
+
+# It lacks what was merged meanwhile, takes that in, and is merged by itself
+# once its checks are over.
+exec person main other.txt other
+exec fake-services issue ../services ENG-2 state=ready_merge
+exec stage-of
+stdout 'ENG-2 goes on by itself: https://github.com/acme/app/pull/2 took in main, and its checks run again$'
+exec fake-services show ../services ENG-2
+stdout '^state merging$'
+stdout 'OpsTruss Flow\*\*: merging; https://github.com/acme/app/pull/2 took in main, and its checks run again'
+exec stage-of
+stdout 'ENG-2: resume merge, attempt 1, claude sonnet medium: https://github.com/acme/app/pull/2 took in main'
+stdout 'merged https://github.com/acme/app/pull/2$'
+exec fake-services show ../services ENG-2
+stdout '^state done$'
+
+# ENG-3: the daemon is killed while it pushes. The stage goes on, with the
+# commit that it made, and opens one pull request.
+cp hold.txt $WORK/hold-push
+exec cp ../hooks/holds $APP/hooks/pre-receive
+exec chmod 0755 $APP/hooks/pre-receive
+exec fake-services issue ../services ENG-3 state=ready_to_dev '+flow:run' '+type:docs'
+exec opstruss tick -d
+exec sh -c 'until [ -s $WORK/pushing ]; do sleep 0.1; done'
+exec sh -c 'kill -9 $(opstruss runs --limit 1 --json | sed -n "s/.*\"pid\": \([0-9]*\).*/\1/p")'
+rm $WORK/hold-push
+exec opstruss up -d --yes
+exec stage-of
+stdout 'ENG-3: resume dev, attempt 1, claude sonnet medium$'
+stdout 'the step implement has nothing to do: it is done'
+exec fake-services show ../services ENG-3
+stdout '^state ready_review$'
+exec fake-services pulls ../services acme/app
+stdout -count=1 'docs/empty-config into main'
+exec git -C $APP rev-list --count main..docs/empty-config
+stdout '^1$'
+exec fake-services issue ../services ENG-3 '-flow:run'
+
+# ENG-4: GitHub does not take the push, which a person has to see to.
+exec cp ../hooks/refuses $APP/hooks/pre-receive
+exec fake-services issue ../services ENG-4 state=ready_to_dev '+flow:run'
+exec stage-of
+exec fake-services show ../services ENG-4
+stdout '^state in_progress$'
+stdout '^labels flow:stopped$'
+stdout 'GitHub refused the push to feat/empty-config-2 of app: .*a rule of acme'
+exec rm $APP/hooks/pre-receive
+exec fake-services issue ../services ENG-4 '+flow:run'
+exec stage-of
+stdout 'the step implement has nothing to do: it is done'
+exec fake-services show ../services ENG-4
+stdout '^state ready_review$'
+stdout '^labels flow:run$'
+
+# No token is in what the flow keeps.
+! exec grep -rlE 'ghp_|lin_api' $WORK/home/.local/state $WORK/ws/specs
+
+kill -INT guard
+wait guard
+stdout 'stopped the daemon'
+
+-- specs/spec.md --
+# Spec
+-- specs/plan.md --
+# Plan
+-- specs/tasks.md --
+- [ ] T001 Do it
+-- ws/hold.txt --
+-- ws/.claude/skills/speckit-implement/SKILL.md --
+implement
+-- hooks/holds --
+#!/bin/sh
+echo x >> ../../../../pushing
+while [ -e ../../../../hold-push ]; do sleep 0.1; done
+-- hooks/refuses --
+#!/bin/sh
+echo 'a rule of acme' >&2
+exit 1
+-- bin/opstruss --
+#!/bin/sh
+PATH=${PATH#*:}
+HTTPS_PROXY=$(cat "$WORK/services/proxy") || exit
+https_proxy=$HTTPS_PROXY
+SSL_CERT_FILE=$WORK/services/ca.pem
+export PATH HTTPS_PROXY https_proxy SSL_CERT_FILE
+exec opstruss "$@"
+-- bin/stage-of --
+#!/bin/sh
+# One tick, and the run of the stage that it starts.
+opstruss tick -d || exit
+while opstruss runs --limit 0 --json | grep -q '"status": "running"'; do sleep 0.1; done
+opstruss logs run-stage
+-- bin/person --
+#!/bin/sh
+# person <branch> <file> <text>: a person pushes a file to a branch.
+cd "$HOME/../services/git/acme/app.git.person" || exit
+git fetch --quiet ../app.git "$1" && git checkout --quiet --force --detach FETCH_HEAD || exit
+printf '%s\n' "$3" > "$2"
+git add . && git -c user.name=Ann -c user.email=ann@example.invalid commit --quiet -m "change $2" &&
+  git push --quiet ../app.git "HEAD:refs/heads/$1"
+-- fakes/orca --
+#!/bin/sh
+exec fake-services orca "$HOME/../services/orca" "$@"
+-- services/orca/agent --
+#!/bin/sh
+# Plays the agent of a step: agent/<issue>.<stage>.<step>, or the one of the
+# step for issues that have none. What the agent sees first is kept in seen.
+work=$HOME/..
+issue=${1%% *}
+step=${1#* }
+stage=${step%%:*}
+step=${step#*: }
+docs=specs/$issue
+seen=$work/ws/seen/$issue.$stage.$step
+mkdir -p "$work/ws/seen"
+find . -type f -not -path './.claude/*' | sort > "$seen.files"
+for f in "$docs"/*.md; do cp "$f" "$seen.$(basename "$f")"; done
+cp AGENTS.md "$seen.agents"
+cat "$docs"/diff/*.patch > "$seen.patch" 2> /dev/null
+app=../../repos/app
+result() { printf "$@" > "$docs/result.json"; }
+thread() { sed -n 's/^### Thread `\([^`]*\)`.*/\1/p' "$docs/$1" | head -1; }
+script=$work/agent/$issue.$stage.$step
+[ -e "$script" ] || script=$work/agent/$stage.$step
+. "$script"
+-- agent/dev.leaks --
+printf '// as ENG-1 asks\n// in T001\nfixed\n' > $app/new.txt
+printf 'x\n' > $app/CLAUDE.md
+result '{"verdict": "pass", "summary": "Done.", "change": {"slug": "empty-config", "repos": {"app": {"subject": "fix: avoid a panic"}}}}'
+-- agent/dev.fixes --
+printf 'fixed by %s\n' $$ > $app/new.txt
+rm -f $app/CLAUDE.md
+result '{"verdict": "pass", "summary": "Done.", "change": {"slug": "empty-config", "repos": {"app": {"subject": "avoid a panic", "body": "It did without a file.", "pr_body": "It starts without a file."}}}}'
+-- agent/review.rejects --
+result '{"verdict": "fail", "summary": "It has no test.", "actions": [{"type": "review", "repo": "app", "body": "One thing.", "comments": [{"path": "new.txt", "line": 1, "blocking": true, "body": "Test it."}]}]}'
+-- agent/review.passes --
+printf 'Looked at all of it.\n' > $docs/review.md
+t=$(thread threads.md)
+result '{"verdict": "pass", "summary": "Fine.", "actions": [{"type": "review", "repo": "app", "body": "Good.", "resolve": [%s]}]}' "${t:+\"$t\"}"
+-- agent/rework.rework --
+"$work/bin/person" fix/empty-config ann.txt ann || exit
+printf 'tested\n' > $app/new_test.txt
+result '{"verdict": "pass", "summary": "Tested.", "change": {"repos": {"app": {"subject": "test it"}}}, "actions": [{"type": "reply", "thread": "%s", "body": "Tested now."}]}' "$(thread findings.md)"
+-- agent/ENG-2.rework.rework.later --
+printf 'works\n' > $app/new.txt
+result '{"verdict": "pass", "summary": "Works.", "change": {"repos": {"app": {"subject": "make it work"}}}}'
+-- agent/merge.resolve --
+grep -q '<<<<<<<' $app/new.txt || exit 3
+printf 'of both\n' > $app/new.txt
+result '{"verdict": "pass", "summary": "Resolved."}'
+-- want/pull --
+#1 open by author, fix/empty-config into main
+fix: avoid a panic
+It starts without a file.
+-- want/reviewer --
+./.specify/feature.json
+./AGENTS.md
+./CLAUDE.md
+./specs/ENG-1/checks.md
+./specs/ENG-1/diff.md
+./specs/ENG-1/diff/app.patch
+./specs/ENG-1/issue.md
+./specs/ENG-1/plan.md
+./specs/ENG-1/spec.md
+./specs/ENG-1/threads.md
+-- want/log --
+author: fix: avoid a panic
+Ann: change ann.txt
+author: fix: test it
+author: Merge branch 'fix/empty-config'
+-- want/merged --
+author: fix: avoid a panic (#1)
+
+It starts without a file.
+

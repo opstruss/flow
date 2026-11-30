@@ -75,15 +75,42 @@ thing that you write, with one JSON object and nothing else.
 {{- end}}
 {{- end}}
 {{- if .Change}}
-- `change` is what is published with your work. `slug` names it, in lowercase
-  letters, digits, and `-`, at most {{.Change.SlugMost}}. For each repository that you
+- `change` is what is published with your work.{{if not .Change.Named}} `slug` names it, in lowercase
+  letters, digits, and `-`, at most {{.Change.SlugMost}}.{{end}} For each repository that you
   changed, `subject` is one line, as `avoid a panic on an empty config`, at most
   {{.Change.SubjectMax}} characters, without a prefix like `fix:`; `body` says why, where the line
-  does not; and `pr_body` says what a reviewer should know. What holds for a
+  does not{{if not .Change.Named}}; and `pr_body` says what a reviewer should know{{end}}. What holds for a
   repository holds for these as well.
 {{- range .Change.Patterns}}
   In `{{.Repo}}`, `subject` is the whole line, and matches `{{.Pattern}}`.
 {{- end}}
+{{- range .Change.Commits}}
+  In `{{.Repo}}`, `subject` and `body` are as `{{$.Docs}}/{{.Pattern}}` says.
+{{- end}}
+{{- range .Change.Pulls}}
+  In `{{.Repo}}`, `pr_body` fills `{{$.Docs}}/{{.Pattern}}`: each heading and each checkbox of
+  it stays, and you tick what is true, and nothing else.
+{{- end}}
+{{- end}}
+{{- if .Reviews}}
+- `actions` holds one review of the pull request of each repository:
+  {{range $i, $r := .Reviews}}{{if $i}}, {{end}}`{{$r}}`{{end}}. Each of `comments` is a remark, with the `path` of its file and a
+  `line` that the change shows; `side` is `LEFT` for a line that it removes. One
+  without `line` is on the file, and one without `path` on the whole change.
+  `blocking` is true for what the change must not be merged with. The `body` of
+  another says that it is not. `resolve` lists the threads of `threads.md` that
+  are answered.
+  With a blocking remark, the review asks for changes: `verdict` is `fail`, and
+  its `body` says in short what has to change. Without one in any repository,
+  each review approves, and `verdict` is `pass`.
+  A review is read on the pull request, so what holds for a repository holds for
+  it as well: no issue key, no word on a tracker, a spec, a plan, or tasks, and
+  none on this flow or an AI.
+{{- end}}
+{{- if .Reply}}
+- `actions` is a list of answers to threads of `findings.md`, or is left out:
+  `{"type": "reply", "thread": "…", "body": "…"}` says in a thread what you did
+  there, or why not. What holds for a repository holds for it as well.
 {{- end}}
 {{- if .Comment}}
 - `actions` is a list of what should be done besides, or is left out:
@@ -119,7 +146,7 @@ Your documents, in `{{.Docs}}/`:
 
 The repositories, each with its folder:
 {{range .Repos}}
-- `{{.Name}}`: `{{.Dir}}`{{with .Base}}, on `{{.}}`{{end}}
+- `{{.Name}}`: `{{.Dir}}`{{if .Branch}}, on `{{.Branch}}`, which goes to `{{.Base}}`{{else if .Base}}, on `{{.Base}}`{{end}}
 {{- if .Out}}. The plan does not change it.{{end}}
 {{- with .Check}}
   - checks: `{{.}}`

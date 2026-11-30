@@ -160,8 +160,11 @@ func TestWrites(t *testing.T) {
 	if got := w.Forget["eng-11"]; string(got.Record) != string(kv["issue-eng-11"]) || string(got.Stopped) != "null" || len(w.Forget) != 1 {
 		t.Errorf("forget %+v", w.Forget)
 	}
+	if got := w.Cleanup["eng-13"]; got.Issue != "ENG-13" || string(got.Record) != "null" || len(w.Cleanup) != 1 {
+		t.Errorf("cleanup %+v", w.Cleanup)
+	}
 	// Nothing to do is still an object for each kind.
-	if b := string(raw(t, WritesOf(in, kv, nil))); b != `{"cancel":{},"end":{},"reinstall":{},"start":{},"stop":{},"move":{},"block":{},"forget":{}}` {
+	if b := string(raw(t, WritesOf(in, kv, nil))); b != `{"cancel":{},"end":{},"reinstall":{},"start":{},"stop":{},"move":{},"block":{},"cleanup":{},"forget":{}}` {
 		t.Errorf("no actions: %s", b)
 	}
 }
