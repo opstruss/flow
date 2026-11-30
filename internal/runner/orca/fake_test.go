@@ -287,6 +287,9 @@ func fakeOrca(dir string, args []string, out io.Writer) int {
 		if w == nil {
 			return fail("not_found", "no worker")
 		}
+		if !slices.Contains(settledStates, w.State) {
+			return fail("dispatch_not_settled", "the worker still runs")
+		}
 		w.Released, w.Liveness = true, "exited"
 		return ok(map[string]string{"dispatchId": w.Dispatch, "state": "released"})
 	case "orchestration check":

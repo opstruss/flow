@@ -6,10 +6,16 @@ build:
 test:
 	go test -race ./...
 
-# scripts runs each tests/*.txtar with the binary of build and the
-# opstruss in PATH.
+# No script leaves this machine: what it calls without the proxy of the
+# fake services goes to a proxy that is not there.
+DEAD := http://127.0.0.1:9
+OFFLINE := -e HTTPS_PROXY=$(DEAD) -e HTTP_PROXY=$(DEAD) -e https_proxy=$(DEAD) -e http_proxy=$(DEAD) -e ALL_PROXY=$(DEAD)
+
+# scripts runs each tests/*.txtar with the binary of build, the fake
+# services, and the opstruss in PATH.
 scripts: build
-	PATH="$(CURDIR)/bin:$$PATH" testscript -e FLOW=$(CURDIR) tests/*.txtar
+	go build -o bin/fake-services ./tests/fake-services
+	PATH="$(CURDIR)/bin:$$PATH" testscript -e FLOW=$(CURDIR) $(OFFLINE) tests/*.txtar
 
 lint:
 	golangci-lint run

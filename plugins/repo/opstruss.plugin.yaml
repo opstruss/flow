@@ -20,6 +20,11 @@ inputs:
     sensitive: true
     default: {}
     description: The value of each secret that opstruss-flow.yaml names, by its name
+outputs:
+  digest: {type: string, description: 'The digest of what up applied of opstruss-flow.yaml'}
+  path: {type: string, description: 'The clone'}
+  default_branch: {type: string, description: 'The default branch'}
+  visibility: {type: string, description: 'public, private, or internal'}
 tasks:
   plan:
     run: [opstruss-flow, plugin, --catalog, 0.0.1-dev, repo, plan]

@@ -585,8 +585,16 @@ func (r *Runner) Stop(ctx context.Context, dispatch string) error {
 }
 
 // Release closes the terminal of a worker that ended, which keeps its
-// transcript.
+// transcript, and stops one that still runs, since Orca releases only what
+// ended.
 func (r *Runner) Release(ctx context.Context, dispatch string) error {
+	w, err := r.show(ctx, dispatch)
+	if err != nil {
+		return err
+	}
+	if !w.settled() && w.Liveness != "exited" {
+		return r.Stop(ctx, dispatch)
+	}
 	return r.call(ctx, nil, local("orchestration", "worker-release", "--dispatch", dispatch)...)
 }
 

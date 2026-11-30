@@ -5,6 +5,7 @@ package core
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -13,12 +14,14 @@ import (
 	"github.com/opstruss/flow/internal/config"
 )
 
-// Issue is an issue as dispatch reads it from the tracker: the model of
-// issues, and what dispatch needs besides.
+// Issue is an issue of the team as dispatch reads it from the tracker: the
+// model of issues, and what dispatch needs besides. One that the tracker
+// leaves out was deleted or archived, or is in another team now.
 type Issue struct {
 	Key string `json:"key"`
-	// Team is the key of the team that the issue is in now.
-	Team string `json:"team"`
+	// Outside is true for an issue that is not in the project of the
+	// workspace: no stage is for it, but what it left here stays.
+	Outside bool `json:"outside"`
 	// State is the key of its state in states, or "" for a state that the
 	// file does not name; StateType is the type of the state either way.
 	State     string `json:"state"`
@@ -32,8 +35,6 @@ type Issue struct {
 	Profile   string   `json:"profile"`
 	// Priority is 1 for urgent to 4 for low, and 0 for none.
 	Priority int `json:"priority"`
-	// Gone is true for an issue that was deleted, archived, or trashed.
-	Gone bool `json:"gone"`
 }
 
 // The values of Issue.Flow.
@@ -43,70 +44,37 @@ const (
 	FlowStopped = "stopped"
 )
 
-// Claim is kv claim-<issue>: the stage that runs for an issue. The key of
-// kv is in lowercase, so the claim holds the key of the issue as well.
-type Claim struct {
-	V        int             `json:"v"`
-	Issue    string          `json:"issue"`
-	Stage    string          `json:"stage"`
-	Workflow string          `json:"workflow"`
-	Attempt  int             `json:"attempt"`
-	Settings config.Resolved `json:"settings"`
-	Run      string          `json:"run"`
-	State    string          `json:"state"`
-	Target   string          `json:"target"`
-	Started  time.Time       `json:"started"`
-	Step     string          `json:"step,omitempty"`
-	Worker   string          `json:"worker,omitempty"`
-}
-
-// ClaimVersion is the version of a claim that this build writes and reads.
-const ClaimVersion = 1
-
-// Record is kv issue-<issue>: what an issue keeps from stage to stage,
-// until it is done.
-type Record struct {
-	V     int    `json:"v"`
-	Issue string `json:"issue"`
-	// Stage is the last stage that began.
-	Stage string `json:"stage"`
-	// Attempts, Rounds, and Resumes count, for each stage, its attempts,
-	// its rejections, and its automatic resumes.
-	Attempts map[string]int `json:"attempts,omitempty"`
-	Rounds   map[string]int `json:"rounds,omitempty"`
-	Resumes  map[string]int `json:"resumes,omitempty"`
-}
-
 // RunState is what opstruss runs says of the run of a claim.
 type RunState string
 
 // The states of a run that dispatch tells apart.
 const (
 	RunAlive RunState = "alive"
-	RunDead  RunState = "dead"
+	// RunDead ended on its own, as a stage that failed.
+	RunDead RunState = "dead"
+	// RunCut ended with the daemon or the machine.
+	RunCut RunState = "cut"
+	// RunCancelled ended with opstruss runs cancel.
+	RunCancelled RunState = "cancelled"
 )
 
 // Input is what one tick of dispatch reads.
 type Input struct {
 	Config *config.Config
 	Issues []Issue
-	// Claims, Records, and Stopped are what kv holds, by the key of the
-	// issue.
-	Claims  map[string]Claim
-	Records map[string]Record
-	Stopped map[string]bool
-	// Paused holds the agents whose provider asked to wait.
-	Paused map[string]bool
-	// Runs is the state of each run that a claim names.
+	// Memory is what kv holds of the issues.
+	Memory
+	// Runs is the state of each run that a claim names; one that it lacks
+	// was cut.
 	Runs map[string]RunState
 	// Folders holds the issues with a folder in work_dir.
 	Folders map[string]bool
 	// Documents gives the documents that specs/<issue>/ of the workspace
 	// holds.
 	Documents func(issue string) map[string]bool
-	// Fresh is false when a part of the file differs from what up
-	// applied: then nothing is claimed.
-	Fresh bool
+	// Stale names the parts of the file that differ from what opstruss up
+	// applied; while there are any, nothing is claimed.
+	Stale []string
 	Now   time.Time
 }
 
@@ -118,7 +86,7 @@ const (
 	// Leave: the stage runs as it should.
 	Leave Kind = "leave"
 	// Cancel: the issue moved while its stage runs; the run is cancelled,
-	// its worker stopped, and the claim dropped. The state stays.
+	// which stops its worker and drops the claim. The state stays.
 	Cancel Kind = "cancel"
 	// Drop: the stage ended; its claim goes.
 	Drop Kind = "drop"
@@ -128,8 +96,8 @@ const (
 	// Resume: the run is gone but the issue waits for it; the stage goes
 	// on from its last step.
 	Resume Kind = "resume"
-	// Cleanup: the folder of an issue that is done, gone, or in another
-	// team is removed.
+	// Cleanup: the folder of an issue that is done, or that the tracker
+	// leaves out, is removed.
 	Cleanup Kind = "cleanup"
 	// Reinstall: a person set run again on a stopped issue.
 	Reinstall Kind = "reinstall"
@@ -140,7 +108,7 @@ const (
 	Blocked Kind = "blocked"
 	// Stop: the issue cannot go on; it stops with the reason.
 	Stop Kind = "stop"
-	// Claim: a stage is claimed for the issue.
+	// NewClaim: a stage is claimed for the issue.
 	NewClaim Kind = "claim"
 	// Otherwise: the stage requires documents that the issue lacks; it
 	// moves to the state otherwise names.
@@ -155,18 +123,46 @@ type Action struct {
 	Issue    string          `json:"issue"`
 	Stage    string          `json:"stage,omitempty"`
 	Workflow string          `json:"workflow,omitempty"`
-	Attempt  int             `json:"attempt,omitempty"`
+	Attempt  int             `json:"attempt,omitzero"`
 	Settings config.Resolved `json:"settings,omitzero"`
+	// Resumes counts how often the attempt ended before its stage did and
+	// went on, this time included. The end of the daemon or the machine
+	// does not count.
+	Resumes int `json:"resumes,omitzero"`
 	// State is the state that the new claim expects: the queue of the
 	// stage, or the working state of a stage that continues.
 	State string `json:"state,omitempty"`
 	// To is the state that Otherwise moves the issue to.
 	To string `json:"to,omitempty"`
-	// Run and Worker name what Cancel and Release stop and let go.
+	// Run is the run that Cancel cancels, and Worker the worker that Drop,
+	// Release, and Stop let go.
 	Run      string   `json:"run,omitempty"`
 	Worker   string   `json:"worker,omitempty"`
 	Blockers []string `json:"blockers,omitempty"`
 	Reason   string   `json:"reason,omitempty"`
+}
+
+// String writes the action as a line of the log.
+func (a Action) String() string {
+	s := a.Issue + ": " + string(a.Kind)
+	if a.Stage != "" {
+		s += " " + a.Stage
+	}
+	switch a.Kind {
+	case NewClaim, Continue, Resume:
+		s += fmt.Sprintf(", attempt %d, %s %s %s", a.Attempt, a.Settings.Agent, a.Settings.Model, a.Settings.Effort)
+		if a.Resumes > 0 {
+			s += fmt.Sprintf(", resume %d", a.Resumes)
+		}
+	case Otherwise:
+		s += " to " + a.To
+	case Blocked:
+		s += " by " + strings.Join(a.Blockers, ", ")
+	}
+	if a.Reason != "" {
+		s += ": " + a.Reason
+	}
+	return s
 }
 
 // claimTTL is how long a claim without a run counts as alive: dispatch
@@ -189,44 +185,75 @@ func Plan(in Input) []Action {
 	for k := range in.Claims {
 		keys[k] = true
 	}
+	for k := range in.Unreadable {
+		keys[k] = true
+	}
 	for k := range in.Folders {
 		keys[k] = true
 	}
 	var acts []Action
 	var continues, candidates []Action
 	held := 0
-	for _, key := range sortedKeys(keys) {
+	for _, key := range slices.SortedFunc(maps.Keys(keys), CompareKeys) {
 		is, known := issues[key]
-		inTeam := known && !is.Gone && is.Team == c.Tracker.Team
+		here := known && !is.Outside
+		if why, bad := in.Unreadable[key]; bad {
+			// What kv holds may be a stage that runs, so it takes room.
+			acts = append(acts, Action{Kind: Hold, Issue: key, Reason: why})
+			held++
+			continue
+		}
 		if cl, claimed := in.Claims[key]; claimed {
-			alive := in.Runs[cl.Run] == RunAlive || cl.Run == "" && in.Now.Sub(cl.Started) < claimTTL
-			expected := inTeam && (is.State == cl.State || cl.Target != "" && is.State == cl.Target)
+			run := in.runOf(cl)
+			alive := run == RunAlive
+			expected := here && (is.State == cl.State || cl.Target != "" && is.State == cl.Target)
+			worker := cl.Worker
+			if _, stopped := in.Stopped[key]; stopped {
+				// It may wait for the answer of a person.
+				worker = ""
+			}
 			switch {
-			case alive && expected: // 1
+			case alive && (expected || cl.Run == ""): // 1
 				acts = append(acts, Action{Kind: Leave, Issue: key, Stage: cl.Stage})
 				held++
 			case alive: // 2
-				acts = append(acts, Action{Kind: Cancel, Issue: key, Stage: cl.Stage, Run: cl.Run, Worker: cl.Worker,
+				acts = append(acts, Action{Kind: Cancel, Issue: key, Stage: cl.Stage, Run: cl.Run,
 					Reason: "the issue moved while the stage ran"})
-			case inTeam && cl.Target != "" && is.State == cl.Target: // 3
-				acts = append(acts, Action{Kind: Drop, Issue: key, Stage: cl.Stage})
-			case !inTeam || is.Flow != FlowRun || !expected: // 4
-				acts = append(acts, Action{Kind: Release, Issue: key, Stage: cl.Stage, Worker: cl.Worker})
+				held++
+			case here && cl.Target != "" && is.State == cl.Target: // 3
+				acts = append(acts, Action{Kind: Drop, Issue: key, Stage: cl.Stage, Worker: worker})
+			case !expected || is.Flow != FlowRun: // 4
+				acts = append(acts, Action{Kind: Release, Issue: key, Stage: cl.Stage, Worker: worker})
+			case len(in.Stale) > 0:
+				acts = append(acts, Action{Kind: Hold, Issue: key, Stage: cl.Stage, Reason: StaleReason(in.Stale)})
+				held++
+			case in.Paused[cl.Settings.Agent]:
+				acts = append(acts, Action{Kind: Hold, Issue: key, Stage: cl.Stage, Reason: pausedReason(cl.Settings.Agent)})
+				held++
+			case run == RunCancelled: // 5, by a person
+				acts = append(acts, Action{Kind: Stop, Issue: key, Stage: cl.Stage, Worker: worker,
+					Reason: "the run " + cl.Run + " of the stage " + cl.Stage + " was cancelled"})
+			case run == RunDead && cl.Resumes >= c.Limits.Resumes: // 5, at the limit
+				acts = append(acts, Action{Kind: Stop, Issue: key, Stage: cl.Stage, Worker: worker, Reason: c.cutOff(cl.Stage, cl.Resumes)})
 			default: // 5
+				resumes := cl.Resumes
+				if run == RunDead {
+					resumes++
+				}
 				acts = append(acts, Action{Kind: Resume, Issue: key, Stage: cl.Stage, Workflow: cl.Workflow,
-					Attempt: cl.Attempt, Settings: cl.Settings, State: cl.State})
+					Attempt: cl.Attempt, Settings: cl.Settings, State: cl.State, Resumes: resumes})
 				held++
 			}
 			continue
 		}
-		if in.Folders[key] && (!inTeam || is.StateType == "completed" || is.StateType == "canceled") { // 6
+		if in.Folders[key] && (!known || is.StateType == "completed" || is.StateType == "canceled") { // 6
 			acts = append(acts, Action{Kind: Cleanup, Issue: key})
 			continue
 		}
-		if !inTeam || is.Flow != FlowRun { // 11
+		if !here || is.Flow != FlowRun { // 11
 			continue
 		}
-		if in.Stopped[key] { // 7, then the rows below
+		if _, stopped := in.Stopped[key]; stopped { // 7, then the rows below
 			acts = append(acts, Action{Kind: Reinstall, Issue: key})
 		}
 		if owner := c.workingStage(is.State); owner != nil { // 8
@@ -265,22 +292,32 @@ func Plan(in Input) []Action {
 	})
 	room := c.Limits.ActiveIssues - held
 	for _, a := range append(continues, candidates...) {
-		if !in.Fresh {
-			acts = append(acts, Action{Kind: Hold, Issue: a.Issue, Stage: a.Stage,
-				Reason: "opstruss-flow.yaml changed since opstruss up; run opstruss up -d"})
-			continue
-		}
-		if room <= 0 {
-			acts = append(acts, Action{Kind: Hold, Issue: a.Issue, Stage: a.Stage, Reason: "no room: limits.active_issues"})
+		if len(in.Stale) > 0 {
+			acts = append(acts, Action{Kind: Hold, Issue: a.Issue, Stage: a.Stage, Reason: StaleReason(in.Stale)})
 			continue
 		}
 		act := c.prepare(a, issues[a.Issue], in)
-		acts = append(acts, act)
 		if act.Kind == NewClaim || act.Kind == Continue {
+			if room <= 0 {
+				act = Action{Kind: Hold, Issue: a.Issue, Stage: a.Stage, Reason: "no room: limits.active_issues"}
+			}
 			room--
 		}
+		acts = append(acts, act)
 	}
 	return acts
+}
+
+// runOf is the state of the run of a claim. A claim without one is of a
+// dispatch that asks for the run, or that was cut before it could.
+func (in Input) runOf(cl Claim) RunState {
+	if cl.Run == "" && in.Now.Sub(cl.Started) < claimTTL {
+		return RunAlive
+	}
+	if s, ok := in.Runs[cl.Run]; ok {
+		return s
+	}
+	return RunCut
 }
 
 // prepare checks a claim of a stage, and resolves its settings: an issue
@@ -301,7 +338,7 @@ func (c *configView) prepare(a Action, is Issue, in Input) Action {
 	if st.Gate != nil {
 		return Action{Kind: Stop, Issue: a.Issue, Stage: a.Stage, Reason: "the stage has a gate, which this version does not run yet"}
 	}
-	if a.Kind == NewClaim {
+	if a.Kind == NewClaim && len(st.Requires) > 0 {
 		requires := st.Requires
 		if t := c.Types[typ]; t != nil && t.Requires != nil {
 			requires = *t.Requires
@@ -316,7 +353,7 @@ func (c *configView) prepare(a Action, is Issue, in Input) Action {
 		return Action{Kind: Stop, Issue: a.Issue, Stage: a.Stage, Reason: err.Error()}
 	}
 	if in.Paused[r.Agent] {
-		return Action{Kind: Hold, Issue: a.Issue, Stage: a.Stage, Reason: "the provider of the agent " + r.Agent + " asked to wait"}
+		return Action{Kind: Hold, Issue: a.Issue, Stage: a.Stage, Reason: pausedReason(r.Agent)}
 	}
 	a.Settings = r
 	a.Workflow = "builtin"
@@ -326,10 +363,33 @@ func (c *configView) prepare(a Action, is Issue, in Input) Action {
 	rec := in.Records[a.Issue]
 	a.Attempt = rec.Attempts[st.Name] + 1
 	if a.Kind == Continue && rec.Stage == st.Name && rec.Attempts[st.Name] > 0 {
-		// The attempt that was cut off goes on.
+		// The attempt that was cut off goes on. A person who sets run
+		// again starts the count of its resumes over.
 		a.Attempt = rec.Attempts[st.Name]
+		if _, again := in.Stopped[a.Issue]; !again {
+			n := rec.Resumes[st.Name]
+			if n >= c.Limits.Resumes {
+				return Action{Kind: Stop, Issue: a.Issue, Stage: a.Stage, Reason: c.cutOff(st.Name, n)}
+			}
+			a.Resumes = n + 1
+		}
 	}
 	return a
+}
+
+// cutOff is why an issue stops whose stage was resumed as often as the
+// limits allow.
+func (c *configView) cutOff(stage string, resumes int) string {
+	return fmt.Sprintf("the run of the stage %s ended before the stage did, after %d resumes, which is limits.resumes", stage, resumes)
+}
+
+// StaleReason says that the file changed since opstruss up applied it.
+func StaleReason(parts []string) string {
+	return "opstruss-flow.yaml changed since opstruss up applied it (" + strings.Join(parts, ", ") + "); run opstruss up -d"
+}
+
+func pausedReason(agent string) string {
+	return "the provider of the agent " + agent + " asked to wait"
 }
 
 func (c *configView) missing(issue string, requires []string, in Input) []string {
@@ -416,13 +476,4 @@ func blockCycle(start string, issues map[string]Issue) string {
 		return strings.Join(path, " → ")
 	}
 	return ""
-}
-
-func sortedKeys(m map[string]bool) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	return keys
 }

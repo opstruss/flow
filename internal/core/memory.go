@@ -1,0 +1,167 @@
+package core
+
+import (
+	"cmp"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
+	"fmt"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/opstruss/flow/internal/config"
+)
+
+// The keys of kv, each with the name of an issue or an agent after it.
+const (
+	ClaimKey   = "claim-"
+	RecordKey  = "issue-"
+	StoppedKey = "stopped-"
+	PausedKey  = "paused-"
+)
+
+// MemoryVersion is the version of what this build writes to kv, and the
+// latest that it reads.
+const MemoryVersion = 1
+
+// Claim is kv claim-<issue>: the stage that runs for an issue. The key of
+// kv is in lowercase, so the claim holds the key of the issue as well.
+type Claim struct {
+	V        int             `json:"v"`
+	Issue    string          `json:"issue"`
+	Stage    string          `json:"stage"`
+	Workflow string          `json:"workflow"`
+	Attempt  int             `json:"attempt"`
+	Settings config.Resolved `json:"settings"`
+	// Run is the id of the run of the stage: "" until the daemon gives it.
+	Run string `json:"run"`
+	// State is the state that the issue is in while the stage runs, and
+	// Target the one that the stage moves it to, written before the move,
+	// so that its own move is not taken for that of a person.
+	State  string `json:"state"`
+	Target string `json:"target"`
+	// Started is when dispatch asked for the run.
+	Started time.Time `json:"started"`
+	// Resumes counts how often the run of the attempt ended before the
+	// stage did, and the attempt went on in another.
+	Resumes int    `json:"resumes,omitzero"`
+	Step    string `json:"step,omitempty"`
+	Worker  string `json:"worker,omitempty"`
+}
+
+// Record is kv issue-<issue>: what an issue keeps from stage to stage,
+// until it is done.
+type Record struct {
+	V     int    `json:"v"`
+	Issue string `json:"issue"`
+	// Stage is the last stage that began.
+	Stage string `json:"stage"`
+	// Attempts, Rounds, and Resumes count, for each stage, its attempts,
+	// its rejections, and the resumes of its last attempt.
+	Attempts map[string]int `json:"attempts,omitempty"`
+	Rounds   map[string]int `json:"rounds,omitempty"`
+	Resumes  map[string]int `json:"resumes,omitempty"`
+	// Since is when the issue stopped before a person last set run again:
+	// the comments after it answer the stop. Granted is when that was, from
+	// when the token limits count anew.
+	Since   time.Time `json:"since,omitzero"`
+	Granted time.Time `json:"granted,omitzero"`
+}
+
+// Stopped is kv stopped-<issue>: why an issue stopped, until a person sets
+// run again.
+type Stopped struct {
+	V      int       `json:"v"`
+	Issue  string    `json:"issue"`
+	Stage  string    `json:"stage,omitempty"`
+	Reason string    `json:"reason"`
+	Run    string    `json:"run,omitempty"`
+	At     time.Time `json:"at"`
+}
+
+// Memory is what kv holds of the issues, by the key of the issue.
+type Memory struct {
+	Claims  map[string]Claim
+	Records map[string]Record
+	Stopped map[string]Stopped
+	// Paused holds the agents whose provider asked to wait.
+	Paused map[string]bool
+	// Unreadable says, for an issue, what kv holds of it that this build
+	// does not read, as what a later version wrote.
+	Unreadable map[string]string
+}
+
+// KVName is how the key of an issue is written in the keys of kv, which
+// take lowercase letters only.
+func KVName(issue string) string { return strings.ToLower(issue) }
+
+var issueKey = regexp.MustCompile(`^[A-Z][A-Z0-9]*-[0-9]+$`)
+
+// IsIssueKey reports whether s is a key of an issue, as ENG-12.
+func IsIssueKey(s string) bool { return issueKey.MatchString(s) }
+
+// CompareKeys orders the keys of issues by team, then from the oldest, so
+// that ENG-2 comes before ENG-10.
+func CompareKeys(a, b string) int {
+	teamA, numA, _ := strings.Cut(a, "-")
+	teamB, numB, _ := strings.Cut(b, "-")
+	return cmp.Or(cmp.Compare(teamA, teamB), cmp.Compare(len(numA), len(numB)), cmp.Compare(numA, numB))
+}
+
+// ReadMemory reads what kv holds under the keys of claims, records,
+// stopped issues, and paused agents.
+func ReadMemory(kv map[string]jsontext.Value) Memory {
+	m := Memory{Claims: map[string]Claim{}, Records: map[string]Record{}, Stopped: map[string]Stopped{},
+		Paused: map[string]bool{}, Unreadable: map[string]string{}}
+	for key, raw := range kv {
+		if agent, ok := strings.CutPrefix(key, PausedKey); ok {
+			m.Paused[agent] = true
+			continue
+		}
+		prefix, name, _ := strings.Cut(key, "-")
+		// The keys of issues are uppercase, so the name gives them back.
+		issue := strings.ToUpper(name)
+		if !IsIssueKey(issue) {
+			continue
+		}
+		var err error
+		switch prefix + "-" {
+		case ClaimKey:
+			err = readMemory(raw, issue, m.Claims)
+		case RecordKey:
+			err = readMemory(raw, issue, m.Records)
+		case StoppedKey:
+			err = readMemory(raw, issue, m.Stopped)
+		}
+		if err != nil {
+			m.Unreadable[issue] = fmt.Sprintf("kv %s: %v", key, err)
+		}
+	}
+	return m
+}
+
+// readMemory reads one value of an issue into m, when this build reads its
+// version.
+func readMemory[T any](raw jsontext.Value, issue string, m map[string]T) error {
+	var head struct {
+		V     int    `json:"v"`
+		Issue string `json:"issue"`
+	}
+	if err := json.Unmarshal(raw, &head); err != nil {
+		return err
+	}
+	switch {
+	case head.V > MemoryVersion:
+		return fmt.Errorf("version %d, which a later opstruss-flow wrote", head.V)
+	case head.V < 1:
+		return fmt.Errorf("no version")
+	case head.Issue != issue:
+		return fmt.Errorf("the issue %q", head.Issue)
+	}
+	var v T
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return err
+	}
+	m[issue] = v
+	return nil
+}

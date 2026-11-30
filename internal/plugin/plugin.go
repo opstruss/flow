@@ -65,7 +65,7 @@ type task func(c *Call) error
 // nothing.
 var tasks = map[string]map[string]task{
 	"core": {
-		"dispatch": notBuilt, "begin": notBuilt, "builtin": notBuilt, "finish": notBuilt,
+		"begin": notBuilt, "builtin": notBuilt, "finish": notBuilt,
 		"step": notBuilt, "check": notBuilt, "tasks-left": notBuilt, "git": notBuilt,
 	},
 	"tracker":  {"plan": notBuilt, "up": notBuilt},

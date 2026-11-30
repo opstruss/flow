@@ -12,6 +12,13 @@ inputs:
     sensitive: true
     default: {}
     description: The value of each secret that opstruss-flow.yaml names, by its name
+outputs:
+  digest: {type: string, description: 'The digest of what up applied of opstruss-flow.yaml'}
+  team: {type: string, description: 'The id of the team'}
+  states: {type: object, description: 'The id of each state, by its key'}
+  groups: {type: object, description: 'The ids of the label groups flow, type, and profile'}
+  labels: {type: object, description: 'The ids of the labels of each group, by their names'}
+  teams: {type: array, items: {type: string}, description: 'The keys of every team of the tracker'}
 tasks:
   plan:
     run: [opstruss-flow, plugin, --catalog, 0.0.1-dev, tracker, plan]

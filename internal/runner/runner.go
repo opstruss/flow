@@ -120,7 +120,8 @@ type Runner interface {
 	Run(ctx context.Context, s Step) (Result, error)
 	// Stop stops a worker that still runs.
 	Stop(ctx context.Context, worker string) error
-	// Release lets a worker that ended go, with what it kept open.
+	// Release lets a worker go, with what it kept open; one that still
+	// runs is stopped.
 	Release(ctx context.Context, worker string) error
 	// Forget lets the folder of a role go, once its issue is done.
 	Forget(ctx context.Context, folder string) error

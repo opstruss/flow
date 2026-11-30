@@ -11,6 +11,9 @@ inputs:
     type: string
     required: true
     description: The directory of the workspace
+outputs:
+  digest: {type: string, description: 'The digest of what up applied of opstruss-flow.yaml'}
+  version: {type: string, description: 'The version of spec-kit'}
 tasks:
   plan:
     run: [opstruss-flow, plugin, --catalog, 0.0.1-dev, skill, plan]

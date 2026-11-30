@@ -42,7 +42,7 @@ tasks:
       config: {type: object, required: true, description: 'opstruss-flow.yaml, as fromYAML reads it'}
     run: [opstruss-flow, plugin, --catalog, 0.0.1-dev, runner, stop]
   release:
-    description: Lets a worker that ended go, with its terminal
+    description: Lets a worker go, with its terminal, and stops one that still runs
     inputs:
       worker: {type: string, required: true}
       config: {type: object, required: true, description: 'opstruss-flow.yaml, as fromYAML reads it'}

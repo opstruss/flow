@@ -13,6 +13,13 @@ import (
 	"github.com/opstruss/flow/internal/yaml"
 )
 
+// TestMain keeps the tests on this machine: a test that sets no fake of a
+// service up calls one that is not there.
+func TestMain(m *testing.M) {
+	linearURL = "http://127.0.0.1:9/graphql"
+	os.Exit(m.Run())
+}
+
 // inputs writes $OPSTRUSS_INPUTS with the config of the test of config.
 func inputs(t *testing.T, extra map[string]any) {
 	t.Helper()
@@ -81,8 +88,8 @@ func TestConfigError(t *testing.T) {
 
 func TestNotBuilt(t *testing.T) {
 	inputs(t, nil)
-	code, out := call("--catalog", version.Version, "core", "dispatch")
-	if code != 1 || !strings.Contains(out, "core.dispatch is not built in opstruss-flow") {
+	code, out := call("--catalog", version.Version, "core", "begin")
+	if code != 1 || !strings.Contains(out, "core.begin is not built in opstruss-flow") {
 		t.Errorf("%d %q", code, out)
 	}
 }

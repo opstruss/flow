@@ -287,6 +287,38 @@ func TestCoordinator(t *testing.T) {
 	}
 }
 
+// TestRelease closes what a worker that ended kept open, and stops one
+// that still runs.
+func TestRelease(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t, []event{{Done: "succeeded"}}, nil)
+	res, err := f.r.Run(ctx, f.step("req-1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := f.r.Release(ctx, res.Worker); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if w := f.state().Workers[res.Worker]; !w.Released || w.State != "succeeded" {
+		t.Errorf("got %+v", w)
+	}
+	running, err := f.r.begin(ctx, f.step("req-2"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.r.Release(ctx, running); err != nil {
+		t.Fatal(err)
+	}
+	if w := f.state().Workers[running]; w.Released || w.State != "stopped" || w.Liveness != "exited" {
+		t.Errorf("got %+v", w)
+	}
+	if err := f.r.Release(ctx, "ctx_none"); err == nil {
+		t.Error("Release of no worker succeeded")
+	}
+}
+
 func TestForget(t *testing.T) {
 	f := newFixture(t, []event{{Done: "succeeded"}})
 	f.run(f.step("req-1"))

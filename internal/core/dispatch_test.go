@@ -28,16 +28,16 @@ func fullConfig(t *testing.T, edit func(c *config.Config)) *config.Config {
 	return c
 }
 
-// issue is an issue of the team ENG with the label flow:run.
+// issue is an issue of the workspace with the label flow:run.
 func issue(key, state string) Issue {
-	return Issue{Key: key, Team: "ENG", State: state, StateType: "started", Flow: FlowRun}
+	return Issue{Key: key, State: state, StateType: "started", Flow: FlowRun}
 }
 
 func input(t *testing.T, issues ...Issue) Input {
-	return Input{Config: fullConfig(t, nil), Issues: issues, Claims: map[string]Claim{}, Records: map[string]Record{},
-		Stopped: map[string]bool{}, Paused: map[string]bool{}, Runs: map[string]RunState{}, Folders: map[string]bool{},
+	return Input{Config: fullConfig(t, nil), Issues: issues, Memory: ReadMemory(nil),
+		Runs: map[string]RunState{}, Folders: map[string]bool{},
 		Documents: func(string) map[string]bool { return map[string]bool{"spec": true, "plan": true, "tasks": true} },
-		Fresh:     true, Now: now}
+		Now:       now}
 }
 
 // summary writes the actions as kind:issue[:stage], for comparing.
@@ -65,7 +65,7 @@ func find(t *testing.T, acts []Action, issue string, kind Kind) Action {
 }
 
 func claim(stage, state, run string) Claim {
-	return Claim{V: ClaimVersion, Stage: stage, Workflow: "builtin", Attempt: 1, Run: run, State: state, Started: now.Add(-time.Hour), Worker: "ctx_1"}
+	return Claim{V: MemoryVersion, Stage: stage, Workflow: "builtin", Attempt: 1, Run: run, State: state, Started: now.Add(-time.Hour), Worker: "ctx_1"}
 }
 
 // TestTable has one case for each row of the reconcile table of dispatch.
@@ -104,8 +104,21 @@ func TestTable(t *testing.T) {
 			in.Claims["ENG-1"] = c
 			return in
 		}, []string{"leave:ENG-1:dev"}},
+		{"1 a new claim whose run is not known cannot be cancelled", func(t *testing.T) Input {
+			in := input(t, issue("ENG-1", "todo"))
+			c := claim("dev", "ready_to_dev", "")
+			c.Started = now.Add(-time.Minute)
+			in.Claims["ENG-1"] = c
+			return in
+		}, []string{"leave:ENG-1:dev"}},
 		{"2 the issue moved while the run lives", func(t *testing.T) Input {
 			in := input(t, issue("ENG-1", "todo"))
+			in.Claims["ENG-1"] = claim("dev", "in_progress", "r1")
+			in.Runs["r1"] = RunAlive
+			return in
+		}, []string{"cancel:ENG-1:dev"}},
+		{"2 the issue is gone while the run lives", func(t *testing.T) Input {
+			in := input(t)
 			in.Claims["ENG-1"] = claim("dev", "in_progress", "r1")
 			in.Runs["r1"] = RunAlive
 			return in
@@ -144,9 +157,31 @@ func TestTable(t *testing.T) {
 			in.Runs["r1"] = RunDead
 			return in
 		}, []string{"resume:ENG-1:dev"}},
+		{"5 a person cancelled the run", func(t *testing.T) Input {
+			in := input(t, issue("ENG-1", "in_progress"))
+			in.Claims["ENG-1"] = claim("dev", "in_progress", "r1")
+			in.Runs["r1"] = RunCancelled
+			return in
+		}, []string{"stop:ENG-1:dev"}},
 		{"5 a claim whose run never came", func(t *testing.T) Input {
 			in := input(t, issue("ENG-1", "ready_to_dev"))
 			in.Claims["ENG-1"] = claim("dev", "ready_to_dev", "")
+			return in
+		}, []string{"resume:ENG-1:dev"}},
+		{"5 at the limit of resumes", func(t *testing.T) Input {
+			in := input(t, issue("ENG-1", "in_progress"))
+			c := claim("dev", "in_progress", "r1")
+			c.Resumes = 3
+			in.Claims["ENG-1"] = c
+			in.Runs["r1"] = RunDead
+			return in
+		}, []string{"stop:ENG-1:dev"}},
+		{"5 the end of the daemon has no limit", func(t *testing.T) Input {
+			in := input(t, issue("ENG-1", "in_progress"))
+			c := claim("dev", "in_progress", "r1")
+			c.Resumes = 3
+			in.Claims["ENG-1"] = c
+			in.Runs["r1"] = RunCut
 			return in
 		}, []string{"resume:ENG-1:dev"}},
 		{"6 the folder of an issue that is done", func(t *testing.T) Input {
@@ -156,18 +191,28 @@ func TestTable(t *testing.T) {
 			in.Folders["ENG-1"] = true
 			return in
 		}, []string{"cleanup:ENG-1"}},
-		{"6 the folder of an issue that is gone or in another team", func(t *testing.T) Input {
-			other := issue("ENG-2", "inbox")
-			other.Team = "OPS"
-			gone := issue("ENG-3", "inbox")
-			gone.Gone = true
-			in := input(t, other, gone)
-			in.Folders["ENG-1"], in.Folders["ENG-2"], in.Folders["ENG-3"] = true, true, true
+		{"6 the folder of an issue that the tracker leaves out", func(t *testing.T) Input {
+			in := input(t, issue("ENG-2", "todo"))
+			in.Folders["ENG-1"], in.Folders["ENG-2"] = true, true
 			return in
-		}, []string{"cleanup:ENG-1", "cleanup:ENG-2", "cleanup:ENG-3"}},
+		}, []string{"cleanup:ENG-1"}},
+		{"6 not the folder of an issue in another project", func(t *testing.T) Input {
+			is := issue("ENG-1", "in_progress")
+			is.Outside = true
+			in := input(t, is)
+			in.Folders["ENG-1"] = true
+			return in
+		}, nil},
+		{"4 the run is gone and the issue is in another project", func(t *testing.T) Input {
+			is := issue("ENG-1", "in_progress")
+			is.Outside = true
+			in := input(t, is)
+			in.Claims["ENG-1"] = claim("dev", "in_progress", "r1")
+			return in
+		}, []string{"release:ENG-1:dev"}},
 		{"7 run again after a stop", func(t *testing.T) Input {
 			in := input(t, issue("ENG-1", "inbox"))
-			in.Stopped["ENG-1"] = true
+			in.Stopped["ENG-1"] = Stopped{V: 1, Issue: "ENG-1"}
 			return in
 		}, []string{"reinstall:ENG-1", "claim:ENG-1:plan"}},
 		{"8 a working state without a claim goes on with the last stage", func(t *testing.T) Input {
@@ -224,10 +269,96 @@ func TestClaim(t *testing.T) {
 	if a.Settings.Model != "opus" || a.Settings.Effort != "high" || a.Workflow != "dev-chore" || a.Attempt != 3 {
 		t.Errorf("got %+v", a)
 	}
+}
+
+// TestResumes counts the resumes of an attempt, from its claim and, when
+// that is gone, from the record of the issue.
+func TestResumes(t *testing.T) {
+	in := input(t, issue("ENG-1", "in_progress"))
+	c := claim("dev", "in_progress", "r1")
+	c.Attempt, c.Resumes = 2, 2
+	in.Claims["ENG-1"] = c
+	in.Runs["r1"] = RunDead
+	if a := find(t, Plan(in), "ENG-1", Resume); a.Attempt != 2 || a.Resumes != 3 || a.State != "in_progress" {
+		t.Errorf("got %+v", a)
+	}
+	// The end of the daemon, and a run that opstruss does not keep any
+	// more, do not count.
+	in.Runs["r1"] = RunCut
+	if a := find(t, Plan(in), "ENG-1", Resume); a.Resumes != 2 {
+		t.Errorf("got %+v", a)
+	}
+	delete(in.Runs, "r1")
+	if a := find(t, Plan(in), "ENG-1", Resume); a.Resumes != 2 {
+		t.Errorf("got %+v", a)
+	}
 	// A stage that continues goes on with the attempt that was cut off.
 	in = input(t, issue("ENG-3", "in_progress"))
-	in.Records["ENG-3"] = Record{V: 1, Stage: "dev", Attempts: map[string]int{"dev": 2}}
-	if a := find(t, Plan(in), "ENG-3", Continue); a.Attempt != 2 {
+	in.Records["ENG-3"] = Record{V: 1, Stage: "dev", Attempts: map[string]int{"dev": 2}, Resumes: map[string]int{"dev": 1}}
+	if a := find(t, Plan(in), "ENG-3", Continue); a.Attempt != 2 || a.Resumes != 2 {
+		t.Errorf("got %+v", a)
+	}
+	in.Records["ENG-3"].Resumes["dev"] = 3
+	if a := find(t, Plan(in), "ENG-3", Stop); !strings.Contains(a.Reason, "limits.resumes") {
+		t.Errorf("got %+v", a)
+	}
+	// A person who sets run again starts the count over.
+	in.Stopped["ENG-3"] = Stopped{V: 1, Issue: "ENG-3"}
+	if a := find(t, Plan(in), "ENG-3", Continue); a.Attempt != 2 || a.Resumes != 0 {
+		t.Errorf("got %+v", a)
+	}
+	// Another stage that works in the state is a new attempt, and no
+	// resume.
+	in = input(t, issue("ENG-4", "in_progress"))
+	in.Records["ENG-4"] = Record{V: 1, Stage: "plan", Attempts: map[string]int{"plan": 1, "dev": 1}, Resumes: map[string]int{"dev": 3}}
+	if a := find(t, Plan(in), "ENG-4", Continue); a.Stage != "dev" || a.Attempt != 2 || a.Resumes != 0 {
+		t.Errorf("got %+v", a)
+	}
+	// A resume takes room, and waits while the agent is paused or the
+	// file is not applied.
+	in = input(t, issue("ENG-1", "in_progress"), issue("ENG-2", "inbox"))
+	in.Claims["ENG-1"] = claim("dev", "in_progress", "r1")
+	in.Config.Limits.ActiveIssues = 1
+	if got, want := summary(Plan(in)), []string{"resume:ENG-1:dev", "hold:ENG-2:plan"}; !slices.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+	c = claim("dev", "in_progress", "r1")
+	c.Settings = config.Resolved{Agent: "claude"}
+	in.Claims["ENG-1"] = c
+	in.Paused["claude"] = true
+	if a := find(t, Plan(in), "ENG-1", Hold); !strings.Contains(a.Reason, "claude") {
+		t.Errorf("got %+v", a)
+	}
+	in.Paused, in.Stale = nil, []string{"repos.source"}
+	if a := find(t, Plan(in), "ENG-1", Hold); !strings.Contains(a.Reason, "repos.source") {
+		t.Errorf("got %+v", a)
+	}
+}
+
+// TestUnreadable leaves an issue alone whose kv this build does not read,
+// and counts it as a stage that runs.
+func TestUnreadable(t *testing.T) {
+	in := input(t, issue("ENG-1", "in_progress"), issue("ENG-2", "inbox"))
+	in.Unreadable["ENG-1"] = "kv claim-eng-1: version 2, which a later opstruss-flow wrote"
+	in.Folders["ENG-1"] = true
+	in.Config.Limits.ActiveIssues = 1
+	if got, want := summary(Plan(in)), []string{"hold:ENG-1", "hold:ENG-2:plan"}; !slices.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}
+
+// TestKeptWorker keeps the worker of an issue that stopped: it may wait
+// for the answer of a person.
+func TestKeptWorker(t *testing.T) {
+	is := issue("ENG-1", "in_progress")
+	is.Flow = FlowStopped
+	in := input(t, is)
+	in.Claims["ENG-1"] = claim("dev", "in_progress", "r1")
+	if a := find(t, Plan(in), "ENG-1", Release); a.Worker != "ctx_1" {
+		t.Errorf("got %+v", a)
+	}
+	in.Stopped["ENG-1"] = Stopped{V: 1, Issue: "ENG-1"}
+	if a := find(t, Plan(in), "ENG-1", Release); a.Worker != "" {
 		t.Errorf("got %+v", a)
 	}
 }
@@ -254,6 +385,11 @@ func TestOrder(t *testing.T) {
 	if want := []string{"claim:ENG-1:plan", "claim:ENG-4:plan", "claim:ENG-5:plan"}; !slices.Equal(got[len(got)-3:], want) {
 		t.Errorf("by priority within a stage: %v", got)
 	}
+	// The oldest comes first otherwise.
+	got = summary(Plan(input(t, issue("ENG-10", "inbox"), issue("ENG-9", "inbox"))))
+	if want := []string{"claim:ENG-9:plan", "claim:ENG-10:plan"}; !slices.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
 }
 
 func TestOtherwise(t *testing.T) {
@@ -267,6 +403,12 @@ func TestOtherwise(t *testing.T) {
 	in.Config.Types["chore"].Requires = &[]string{}
 	in.Issues[0].Type = "chore"
 	find(t, Plan(in), "ENG-1", NewClaim)
+	// What a type requires is for the stages that require something.
+	in = input(t, issue("ENG-2", "inbox"))
+	in.Documents = func(string) map[string]bool { return nil }
+	in.Config.Types["chore"].Requires = &[]string{"spec"}
+	in.Issues[0].Type = "chore"
+	find(t, Plan(in), "ENG-2", NewClaim)
 }
 
 func TestStops(t *testing.T) {
@@ -279,6 +421,14 @@ func TestStops(t *testing.T) {
 	}
 	if a := find(t, acts, "ENG-2", Stop); !strings.Contains(a.Reason, "profile:fast") {
 		t.Errorf("got %+v", a)
+	}
+	// What takes no room does not wait for it.
+	in.Config.Limits.ActiveIssues = 1
+	in.Claims["ENG-9"] = claim("dev", "in_progress", "r9")
+	in.Issues = append(in.Issues, issue("ENG-9", "in_progress"), issue("ENG-8", "inbox"))
+	in.Runs["r9"] = RunAlive
+	if got, want := summary(Plan(in)), []string{"leave:ENG-9:dev", "stop:ENG-1:plan", "stop:ENG-2:plan", "hold:ENG-8:plan"}; !slices.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
 	}
 	in = input(t, issue("ENG-3", "ready_to_dev"))
 	in.Config.Stages[2].Gate = &config.Gate{Role: "planner", Workflow: "triage"}
@@ -294,7 +444,7 @@ func TestHold(t *testing.T) {
 		t.Errorf("got %+v", a)
 	}
 	in = input(t, issue("ENG-1", "inbox"))
-	in.Fresh = false
+	in.Stale = []string{"repos.source"}
 	if a := find(t, Plan(in), "ENG-1", Hold); !strings.Contains(a.Reason, "opstruss up -d") {
 		t.Errorf("got %+v", a)
 	}

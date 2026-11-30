@@ -1,0 +1,237 @@
+# Ticks of dispatch in a daemon of OpsTruss, against the fake services: a
+# claim and its run, resumes, an issue that moves, a stop that a person
+# ends, a daemon that gives no run, and the quota of the tracker.
+
+# The certificates of the fake services come from SSL_CERT_FILE, which Go
+# reads on Linux.
+[!linux] skip
+
+# The opstruss of bin gives every run the proxy of the fake services.
+chmod 0755 bin/opstruss
+env PATH=$WORK/bin:$PATH
+env HOME=$WORK/home
+env LINEAR_API_KEY=lin_api_fake GH_AUTHOR_TOKEN=ghp_author GH_REVIEWER_TOKEN=ghp_reviewer FLOW_HOOK_SECRET=hook-secret-value
+
+# The catalog, with setup units that the fake services play.
+mkdir catalog services
+exec cp -R $FLOW/opstruss.catalog.yaml $FLOW/components $FLOW/plugins catalog
+exec cp -R fake/. catalog/plugins
+exec sh -c 'opstruss-flow init ws --team ENG --repo app=https://github.com/acme/app.git --listen 127.0.0.1:$(fake-services port) --dev catalog'
+exec fake-services init services ws/opstruss-flow.yaml
+exec fake-services serve services &services&
+exec sh -c 'until [ -s services/proxy ]; do sleep 0.05; done'
+
+# The script runs the ticks, and holds a run while the file hold is there.
+cd ws
+exec sed -i -e 's/every: 30s/every: 1h/' -e 's/^      - id: stage$/      - run: [sh, -c, "while [ -e hold ]; do sleep 0.1; done"]\n      - id: stage/' opstruss.yaml
+exec opstruss validate
+
+# Stop the daemon also when the script fails.
+exec fake-services guard . &guard&
+exec opstruss up -d --yes
+
+# Nothing to do.
+exec opstruss tick -d
+! stdout 'ENG-'
+
+# A claim starts the run of its stage, whose id goes to the claim.
+exec fake-services issue ../services ENG-1 +flow:run +profile:deep
+exec opstruss tick -d
+stdout 'ENG-1: claim plan, attempt 1, claude opus high'
+exec opstruss state pull _kv/claim-eng-1
+stdout '"run": "20'
+stdout '"stage": "plan"'
+stdout '"state": "inbox"'
+stdout '"workflow": "builtin"'
+exec sh -c 'while opstruss runs --limit 0 --json | grep -q running; do sleep 0.1; done'
+exec opstruss logs run-stage
+stdout 'core.begin is not built'
+stdout 'finish: started'
+
+# The run ended without a word of its stage, which goes on.
+exec opstruss tick -d
+stdout 'ENG-1: resume plan, attempt 1, claude opus high, resume 1'
+exec opstruss state pull _kv/claim-eng-1
+stdout '"resumes": 1'
+exec sh -c 'while opstruss runs --limit 0 --json | grep -q running; do sleep 0.1; done'
+
+# A person moves the issue: its claim goes.
+exec fake-services issue ../services ENG-1 state=todo
+exec opstruss tick -d
+stdout 'ENG-1: release plan'
+! exec opstruss state pull _kv/claim-eng-1
+exec opstruss tick -d
+! stdout 'ENG-'
+
+# A person moves the issue while its stage runs: the run is cancelled.
+cp hold.txt hold
+exec fake-services issue ../services ENG-2 +flow:run
+exec opstruss tick -d
+stdout 'ENG-2: claim plan'
+exec opstruss tick -d
+stdout 'ENG-2: leave plan'
+exec fake-services issue ../services ENG-2 state=todo
+exec opstruss tick -d
+stdout 'ENG-2: cancel plan: the issue moved while the stage ran'
+stdout 'cancel \| run 20.* cancelled'
+rm hold
+exec opstruss tick -d
+stdout 'ENG-2: release plan'
+
+# The daemon is killed while a stage runs, and then stopped while it runs
+# again: the stage goes on each time, which is no resume that counts.
+cp hold.txt hold
+exec fake-services issue ../services ENG-5 +flow:run
+exec opstruss tick -d
+stdout 'ENG-5: claim plan'
+exec sh -c 'kill -9 $(opstruss runs --limit 1 --json | sed -n "s/.*\"pid\": \([0-9]*\).*/\1/p")'
+exec opstruss up -d --yes
+stderr 'marked cancelled, as interrupted'
+exec opstruss tick -d
+stdout 'ENG-5: resume plan, attempt 1, claude opus high$'
+exec opstruss stop
+exec opstruss up -d --yes
+exec opstruss tick -d
+stdout 'ENG-5: resume plan, attempt 1, claude opus high$'
+
+# A person cancels the run: the stage does not go on by itself.
+exec sh -c 'opstruss runs cancel $(opstruss state pull _kv/claim-eng-5 | sed -n "s/.*\"run\": \"\(.*\)\".*/\1/p")'
+exec opstruss tick -d
+stdout 'ENG-5: stop plan: the run 20.* of the stage plan was cancelled'
+rm hold
+exec fake-services issue ../services ENG-5 -flow:run
+exec opstruss tick -d
+stdout 'ENG-5: release plan'
+
+# A person sets run again on an issue that stopped: its counts start over.
+exec opstruss stop-issue
+exec fake-services issue ../services ENG-3 blocked=ENG-1 +flow:run
+exec opstruss tick -d
+stdout 'ENG-3: reinstall'
+stdout 'ENG-3: blocked by ENG-1'
+! exec opstruss state pull _kv/stopped-eng-3
+exec opstruss state pull _kv/issue-eng-3
+stdout '"since": "2026-11-29T10:00:00Z"'
+! stdout 'rounds'
+
+# The quota of the tracker is used up: the next ticks wait.
+exec fake-services limit ../services 90
+exec opstruss tick -d
+stdout 'dispatch waits 1m30s'
+exec opstruss tick -d
+stdout 'the tracker asked to wait'
+exec opstruss state rm _kv/tracker-waiting --force
+
+# The daemon gives no run: a new claim goes, and one that goes on comes
+# back as it was.
+exec fake-services issue ../services ENG-1 state=inbox
+exec opstruss tick -d
+stdout 'ENG-1: claim plan'
+exec sh -c 'while opstruss runs --limit 0 --json | grep -q running; do sleep 0.1; done'
+exec sed -i 's#\(hook_url: .*\)/stage$#\1/gone#' opstruss.yaml
+exec opstruss up -d --yes
+exec opstruss state pull _kv/claim-eng-1
+cp stdout before
+exec fake-services issue ../services ENG-4 +flow:run
+exec opstruss tick -d
+stdout 'ENG-1: resume plan'
+stdout 'ENG-4: claim plan'
+stderr 'answered 404'
+! exec opstruss state pull _kv/claim-eng-4
+exec opstruss state pull _kv/claim-eng-1
+cmp stdout before
+
+# At the limit of resumes, the stage is not started again.
+exec opstruss claim-at-limit
+exec opstruss tick -d
+stdout 'ENG-1: stop plan: the run of the stage plan ended before the stage did, after 3 resumes'
+
+kill -INT guard
+wait guard
+stdout 'stopped the daemon'
+
+-- bin/opstruss --
+#!/bin/sh
+PATH=${PATH#*:}
+HTTPS_PROXY=$(cat "$WORK/services/proxy") || exit
+https_proxy=$HTTPS_PROXY
+SSL_CERT_FILE=$WORK/services/ca.pem
+export PATH HTTPS_PROXY https_proxy SSL_CERT_FILE
+exec opstruss "$@"
+-- ws/hold.txt --
+-- ws/workflows/probe.yaml --
+tasks:
+  stop-issue:
+    steps:
+      - kv:
+          key: stopped-eng-3
+          value: {v: 1, issue: ENG-3, reason: a test, at: "2026-11-29T10:00:00Z"}
+      - kv:
+          key: issue-eng-3
+          value: {v: 1, issue: ENG-3, stage: review, attempts: {review: 2}, rounds: {review: 5}}
+  claim-at-limit:
+    steps:
+      - kv:
+          key: claim-eng-1
+          value: {v: 1, issue: ENG-1, stage: plan, workflow: builtin, attempt: 1, run: "${{ kv('claim-eng-1').run }}", state: inbox, target: '', started: "2026-11-29T10:00:00Z", resumes: 3}
+-- fake/tracker/opstruss.plugin.yaml --
+name: tracker
+description: The unit tracker, as the fake services play it
+opstruss: "1.0"
+inputs:
+  config: {type: object, required: true}
+  credentials: {type: object, sensitive: true, default: {}}
+outputs:
+  digest: {type: string}
+  team: {type: string}
+  states: {type: object}
+  groups: {type: object}
+  labels: {type: object}
+  teams: {type: array, items: {type: string}}
+tasks:
+  up:
+    run: [fake-services, up, tracker]
+-- fake/repo/opstruss.plugin.yaml --
+name: repo
+description: The unit repo, as the fake services play it
+opstruss: "1.0"
+inputs:
+  name: {type: string, required: true}
+  config: {type: object, required: true}
+  root: {type: string, required: true}
+  credentials: {type: object, sensitive: true, default: {}}
+outputs:
+  digest: {type: string}
+  path: {type: string}
+  default_branch: {type: string}
+  visibility: {type: string}
+tasks:
+  up:
+    run: [fake-services, up, repo]
+-- fake/identity/opstruss.plugin.yaml --
+name: identity
+description: The unit identity, as the fake services play it
+opstruss: "1.0"
+inputs:
+  name: {type: string, required: true}
+  config: {type: object, required: true}
+  credentials: {type: object, sensitive: true, default: {}}
+outputs:
+  digest: {type: string}
+  login: {type: string}
+tasks:
+  up:
+    run: [fake-services, up, identity]
+-- fake/skill/opstruss.plugin.yaml --
+name: skill
+description: The unit skill, as the fake services play it
+opstruss: "1.0"
+inputs:
+  config: {type: object, required: true}
+  root: {type: string, required: true}
+outputs:
+  digest: {type: string}
+  version: {type: string}
+tasks:
+  up:
+    run: [fake-services, up, skill]

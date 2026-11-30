@@ -35,6 +35,7 @@ uses:
   repo: ../../plugins/repo
   identity: ../../plugins/identity
   skill: ../../plugins/skill
+  runner: ../../plugins/runner
 
 units:
   tracker:
@@ -71,12 +72,132 @@ tasks:
   dispatch:
     description: Claims the issues that can start a stage, in one query of the tracker
     concurrency: skip
-    core.dispatch:
-      config: ${{ inputs.config }}
-      root: ${{ inputs.root }}
-      hook_url: ${{ inputs.hook_url }}
-      hook_secret: ${{ inputs.hook_secret }}
-      credentials: ${{ inputs.credentials }}
+    steps:
+      # kv is read before the tracker, and what the tasks below write goes
+      # in only while kv still holds what this step read, so a stage that
+      # goes on meanwhile wins.
+      - id: plan
+        core.dispatch:
+          config: ${{ inputs.config }}
+          root: ${{ inputs.root }}
+          credentials: ${{ inputs.credentials }}
+          applied: >-
+            ${{ {'tracker': units.tracker.outputs, 'skill': units.skill.outputs,
+            'repos': units.repo.transformMap(k, v, v.outputs),
+            'identities': units.identity.transformMap(k, v, v.outputs)} }}
+          claims: ${{ kv('claim-*') }}
+          records: ${{ kv('issue-*') }}
+          stopped: ${{ kv('stopped-*') }}
+          paused: ${{ kv('paused-*') }}
+          waiting: ${{ kv('tracker-waiting', '') }}
+      - name: wait
+        if: steps.plan.outputs.wait != ''
+        kv: {key: tracker-waiting, value: "${{ string(opstruss.time) }}", ttl: "${{ steps.plan.outputs.wait }}"}
+      - name: cancel
+        task: cancel-run
+        for_each: ${{ steps.plan.outputs.cancel }}
+        continue_on_error: true
+        with: {name: "${{ each.key }}", claim: "${{ each.value.claim }}", run: "${{ each.value.run }}"}
+      - name: end
+        task: end-claim
+        for_each: ${{ steps.plan.outputs.end }}
+        continue_on_error: true
+        with: {name: "${{ each.key }}", claim: "${{ each.value.claim }}", worker: "${{ each.value.worker }}"}
+      - name: reinstall
+        task: reinstall
+        for_each: ${{ steps.plan.outputs.reinstall }}
+        continue_on_error: true
+        with: {name: "${{ each.key }}", record: "${{ each.value.record }}", before: "${{ each.value.before }}", stopped: "${{ each.value.stopped }}"}
+      - name: start
+        task: start-stage
+        for_each: ${{ steps.plan.outputs.start }}
+        continue_on_error: true
+        with: {name: "${{ each.key }}", claim: "${{ each.value.claim }}", before: "${{ each.value.before }}"}
+  cancel-run:
+    description: Cancels the run of a stage whose issue moved, which stops its worker
+    internal: true
+    concurrency: parallel
+    requires: [opstruss]
+    inputs:
+      name: {type: string, required: true}
+      claim: {type: object, required: true}
+      run: {type: string, required: true}
+    steps:
+      # The claim of a stage that moved the issue itself is another one by
+      # now. The request stays when the step stops waiting for the end.
+      - name: cancel
+        if: kv('claim-' + inputs.name) == inputs.claim
+        timeout: 30s
+        run: [opstruss, -C, "${{ inputs.root }}", --stack, "${{ stack }}", runs, cancel, "${{ inputs.run }}"]
+  end-claim:
+    description: Drops the claim of a stage that is over, and lets its worker go
+    internal: true
+    concurrency: parallel
+    inputs:
+      name: {type: string, required: true}
+      claim: {type: object, required: true}
+      worker: {type: string, default: ''}
+    steps:
+      - name: claim
+        kv: {key: "claim-${{ inputs.name }}", value: null, expect: "${{ inputs.claim }}"}
+      - name: worker
+        if: inputs.worker != ''
+        runner.release:
+          worker: ${{ inputs.worker }}
+          config: ${{ inputs.config }}
+  reinstall:
+    description: Starts the counts of an issue over that a person set run on again
+    internal: true
+    concurrency: parallel
+    inputs:
+      name: {type: string, required: true}
+      record: {type: object, required: true}
+      before: {type: object}
+      stopped: {type: object, required: true}
+    steps:
+      - name: record
+        kv: {key: "issue-${{ inputs.name }}", value: "${{ inputs.record }}", expect: "${{ inputs.before }}"}
+      - name: stopped
+        kv: {key: "stopped-${{ inputs.name }}", value: null, expect: "${{ inputs.stopped }}"}
+  start-stage:
+    description: Writes the claim of a stage, and asks the daemon for its run
+    internal: true
+    concurrency: parallel
+    inputs:
+      name: {type: string, required: true}
+      claim: {type: object, required: true}
+      before: {type: object}
+    steps:
+      - name: not stopped
+        assert: {that: "kv('stopped-' + inputs.name) == null", msg: "${{ inputs.claim.issue }} is stopped"}
+      - name: claim
+        kv: {key: "claim-${{ inputs.name }}", value: "${{ inputs.claim }}", expect: "${{ inputs.before }}"}
+      - id: ask
+        block:
+          - id: post
+            http:
+              url: ${{ inputs.hook_url }}
+              method: POST
+              headers: {Authorization: "Bearer ${{ inputs.hook_secret }}"}
+              body:
+                issue: ${{ inputs.claim.issue }}
+                stage: ${{ inputs.claim.stage }}
+                workflow: ${{ inputs.claim.workflow }}
+              timeout: 10s
+        rescue:
+          # Without a run, the claim goes back to what it was. A run that
+          # started all the same took the claim, which then stays.
+          - name: unclaim
+            kv: {key: "claim-${{ inputs.name }}", value: "${{ inputs.before }}", expect: "${{ inputs.claim }}"}
+      # The run takes its claim as well, so it may have written more by now.
+      - name: run
+        if: steps.ask.outcome == 'success' && kv('claim-' + inputs.name) != null
+        continue_on_error: true
+        retry: {attempts: 5, delay: 200ms}
+        kv:
+          key: claim-${{ inputs.name }}
+          value: "${{ kv('claim-' + inputs.name).transformMap(k, v, k == 'run' ? steps.post.outputs.body.run : v) }}"
+          expect: ${{ kv('claim-' + inputs.name) }}
   begin:
     description: Takes the claim of a stage, makes the folders of the issue and its role, and moves the issue to the working state
     concurrency: {group: "${{ inputs.issue.lowerAscii() }}"}

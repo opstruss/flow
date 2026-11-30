@@ -9,7 +9,6 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"runtime"
 	"syscall"
 	"time"
 
@@ -84,7 +83,7 @@ func runnerCoordinator(c *Call) error {
 	if err := c.input("root", &root); err != nil {
 		return err
 	}
-	work, err := cfg.WorkDir(root, os.Getenv("OPSTRUSS_PROJECT"), runtime.GOOS)
+	work, err := workDir(cfg, root)
 	if err != nil {
 		return err
 	}

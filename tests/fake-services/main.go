@@ -1,0 +1,395 @@
+// Command fake-services plays, for the scripts of tests, the services that
+// the flow calls, so that a script runs the program as it is, with the real
+// OpsTruss, and without an account:
+//
+//	fake-services port                          a free port of this machine
+//	fake-services init <dir> <config>           the data of the services, for the team of opstruss-flow.yaml
+//	fake-services serve <dir>                   the services, behind the proxy of <dir>/proxy
+//	fake-services issue <dir> <key> [edit]...   adds an issue, or edits one: state=<key>, +<label>, -<label>, blocked=<key>, archived
+//	fake-services show <dir> <key>              an issue, as JSON
+//	fake-services limit <dir> <seconds>         the quota of the tracker refuses its next call
+//	fake-services up <unit>                     up of a setup unit, as a plugin runs it
+//	fake-services guard <workspace>             waits for a signal, and stops the daemon of the workspace
+//
+// The proxy answers for the hosts of the services with certificates of
+// <dir>/ca.pem, so a program that has HTTPS_PROXY and SSL_CERT_FILE set to
+// them calls the services by their own URLs.
+package main
+
+import (
+	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"log"
+	"maps"
+	"math/big"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/opstruss/flow/internal/config"
+	"github.com/opstruss/flow/internal/tracker/linear/lineartest"
+)
+
+func main() {
+	log.SetFlags(0)
+	log.SetPrefix("fake-services: ")
+	if err := run(os.Args[1:]); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func run(args []string) error {
+	if len(args) == 0 {
+		return errors.New("no command")
+	}
+	cmd, args := args[0], args[1:]
+	need := map[string]int{"init": 2, "serve": 1, "issue": 2, "show": 2, "limit": 2, "up": 1, "guard": 1}[cmd]
+	if len(args) < need {
+		return fmt.Errorf("%s takes %d arguments", cmd, need)
+	}
+	switch cmd {
+	case "port":
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			return err
+		}
+		fmt.Println(l.Addr().(*net.TCPAddr).Port)
+		return l.Close()
+	case "init":
+		return initData(args[0], args[1])
+	case "serve":
+		return serve(args[0])
+	case "issue":
+		return change(args[0], func(d *lineartest.Data) error { return edit(d, args[1], args[2:]) })
+	case "show":
+		return change(args[0], func(d *lineartest.Data) error { return show(d, args[1]) })
+	case "limit":
+		n, err := strconv.Atoi(args[1])
+		if err != nil {
+			return err
+		}
+		return change(args[0], func(d *lineartest.Data) error {
+			d.Failures = append(d.Failures, lineartest.Limited(n))
+			return nil
+		})
+	case "up":
+		return up(args[0])
+	case "guard":
+		return guard(args[0])
+	}
+	return fmt.Errorf("no command %s", cmd)
+}
+
+// states are the keys and types of the states of the file.
+func states(cfg *config.Config) [][2]string {
+	var out [][2]string
+	for _, s := range cfg.States {
+		out = append(out, [2]string{s.Key, s.Type})
+	}
+	return out
+}
+
+func initData(dir, file string) error {
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return err
+	}
+	cfg, err := config.LoadYAML(b)
+	if err != nil {
+		return err
+	}
+	data, _ := lineartest.NewData(cfg.Tracker.Team, states(cfg))
+	return save(dir, data)
+}
+
+func save(dir string, data lineartest.Data) error {
+	b, err := json.Marshal(data, jsontext.WithIndent("  "))
+	if err != nil {
+		return err
+	}
+	tmp := filepath.Join(dir, "linear.json.new")
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, filepath.Join(dir, "linear.json"))
+}
+
+// change changes the data of the services, which one process does at a
+// time.
+func change(dir string, fn func(d *lineartest.Data) error) error {
+	lock, err := os.OpenFile(filepath.Join(dir, "lock"), os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Close() }()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		return err
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "linear.json"))
+	if err != nil {
+		return err
+	}
+	var data lineartest.Data
+	if err := json.Unmarshal(b, &data); err != nil {
+		return err
+	}
+	if err := fn(&data); err != nil {
+		return err
+	}
+	return save(dir, data)
+}
+
+// edit adds an issue, or changes one, as a person does.
+func edit(d *lineartest.Data, key string, edits []string) error {
+	is := d.Issue(key)
+	if is == nil {
+		is = d.Add(key, "inbox")
+	}
+	for _, e := range edits {
+		name, value, _ := strings.Cut(e, "=")
+		switch {
+		case name == "state":
+			is.State = "state-" + value
+		case name == "blocked":
+			is.BlockedBy = append(is.BlockedBy, value)
+		case name == "archived":
+			is.Archived = true
+		case strings.HasPrefix(e, "+"):
+			// A group takes one label.
+			id := d.LabelID(e[1:])
+			group := strings.SplitAfter(e[1:], ":")[0]
+			is.Labels = append(slices.DeleteFunc(is.Labels, func(l string) bool {
+				return strings.HasPrefix(l, "label-"+strings.Replace(group, ":", "-", 1))
+			}), id)
+		case strings.HasPrefix(e, "-"):
+			id := d.LabelID(e[1:])
+			is.Labels = slices.DeleteFunc(is.Labels, func(l string) bool { return l == id })
+		default:
+			return fmt.Errorf("no edit %s", e)
+		}
+	}
+	return nil
+}
+
+func show(d *lineartest.Data, key string) error {
+	is := d.Issue(key)
+	if is == nil {
+		return fmt.Errorf("no issue %s", key)
+	}
+	b, err := json.Marshal(is)
+	if err != nil {
+		return err
+	}
+	fmt.Println(string(b))
+	return nil
+}
+
+// up plays up of a setup unit: it changes nothing, and gives the outputs
+// that the unit would give for the fake services.
+func up(unit string) error {
+	b, err := os.ReadFile(os.Getenv("OPSTRUSS_INPUTS"))
+	if err != nil {
+		return err
+	}
+	var in struct {
+		Name   string         `json:"name"`
+		Config jsontext.Value `json:"config"`
+	}
+	if err := json.Unmarshal(b, &in); err != nil {
+		return err
+	}
+	cfg, err := config.Load(in.Config)
+	if err != nil {
+		return err
+	}
+	digest := cfg.Digest(unit, in.Name)
+	var out any
+	switch unit {
+	case config.UnitTracker:
+		_, a := lineartest.NewData(cfg.Tracker.Team, states(cfg))
+		a.Digest = digest
+		out = a
+	case config.UnitRepo:
+		out = map[string]string{"digest": digest, "path": "", "default_branch": "main", "visibility": "private"}
+	case config.UnitIdentity:
+		out = map[string]string{"digest": digest, "login": in.Name}
+	case config.UnitSkill:
+		out = map[string]string{"digest": digest, "version": "0"}
+	default:
+		return fmt.Errorf("no unit %s", unit)
+	}
+	if b, err = json.Marshal(out); err != nil {
+		return err
+	}
+	return os.WriteFile(os.Getenv("OPSTRUSS_OUTPUT"), b, 0o600)
+}
+
+// guard stops the daemon of a workspace when the script ends, also one that
+// failed. A trap of sh would not do: what runs in the background of a shell
+// ignores SIGINT, and a trap cannot change that.
+func guard(workspace string) error {
+	<-stopped()
+	cmd := exec.Command("opstruss", "-C", workspace, "stop")
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	return cmd.Run()
+}
+
+// stopped gets the signal that ends the process, also in the background of
+// a shell.
+func stopped() <-chan os.Signal {
+	c := make(chan os.Signal, 1)
+	signal.Notify(c, os.Interrupt, syscall.SIGTERM)
+	return c
+}
+
+// hosts are the services, each by the host of its URL.
+func hosts(dir string) map[string]http.Handler {
+	return map[string]http.Handler{
+		"api.linear.app": http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			rec := httptest.NewRecorder()
+			err := change(dir, func(d *lineartest.Data) error {
+				s := lineartest.New(*d)
+				s.ServeHTTP(rec, r)
+				*d = s.Data()
+				return nil
+			})
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			maps.Copy(w.Header(), rec.Header())
+			w.WriteHeader(rec.Code)
+			_, _ = w.Write(rec.Body.Bytes())
+		}),
+	}
+}
+
+// serve serves the services until the process ends.
+func serve(dir string) error {
+	end := stopped()
+	go func() {
+		<-end
+		os.Exit(0)
+	}()
+	services := hosts(dir)
+	ca, err := newCA()
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(dir, "ca.pem"), ca.pem, 0o600); err != nil {
+		return err
+	}
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return err
+	}
+	tunnels := &tunnels{conns: make(chan net.Conn), addr: l.Addr()}
+	inner := &http.Server{ReadHeaderTimeout: time.Minute, TLSConfig: &tls.Config{GetCertificate: ca.certificate},
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if h := services[r.Host]; h != nil {
+				h.ServeHTTP(w, r)
+				return
+			}
+			http.Error(w, "no service at "+r.Host, http.StatusBadGateway)
+		})}
+	go func() { log.Fatal(inner.ServeTLS(tunnels, "", "")) }()
+	proxy := &http.Server{ReadHeaderTimeout: time.Minute, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hj, ok := w.(http.Hijacker)
+		if r.Method != http.MethodConnect || !ok {
+			http.Error(w, "this is a proxy for https", http.StatusBadRequest)
+			return
+		}
+		conn, _, err := hj.Hijack()
+		if err != nil {
+			return
+		}
+		if _, err := conn.Write([]byte("HTTP/1.1 200 Connection established\r\n\r\n")); err != nil {
+			_ = conn.Close()
+			return
+		}
+		tunnels.conns <- conn
+	})}
+	// The address goes to its file at last, which a script waits for.
+	tmp := filepath.Join(dir, "proxy.new")
+	if err := os.WriteFile(tmp, []byte("http://"+l.Addr().String()+"\n"), 0o600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, filepath.Join(dir, "proxy")); err != nil {
+		return err
+	}
+	return proxy.Serve(l)
+}
+
+// tunnels is the listener of the connections that the proxy opened.
+type tunnels struct {
+	conns chan net.Conn
+	addr  net.Addr
+}
+
+func (t *tunnels) Accept() (net.Conn, error) { return <-t.conns, nil }
+func (t *tunnels) Close() error              { return nil }
+func (t *tunnels) Addr() net.Addr            { return t.addr }
+
+// authority signs a certificate for each host that a client asks for.
+type authority struct {
+	cert *x509.Certificate
+	key  *ecdsa.PrivateKey
+	pem  []byte
+}
+
+func newCA() (*authority, error) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "fake-services"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour),
+		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		return nil, err
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		return nil, err
+	}
+	var b bytes.Buffer
+	if err := pem.Encode(&b, &pem.Block{Type: "CERTIFICATE", Bytes: der}); err != nil {
+		return nil, err
+	}
+	return &authority{cert: cert, key: key, pem: b.Bytes()}, nil
+}
+
+func (a *authority) certificate(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(time.Now().UnixNano()), Subject: pkix.Name{CommonName: hello.ServerName},
+		DNSNames: []string{hello.ServerName}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour),
+		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, a.cert, &key.PublicKey, a.key)
+	if err != nil {
+		return nil, err
+	}
+	return &tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, nil
+}

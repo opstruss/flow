@@ -1,16 +1,26 @@
 name: core
 description: The flow of OpsTruss Flow - dispatch, claims, resume, role folders, guards, and the checks of what is published
 opstruss: "1.0"
-requires: [opstruss-flow, git]
+requires: [opstruss-flow, opstruss, git]
 tasks:
   dispatch:
     description: 'Reads the issues in one query, and decides what each one needs: a claim, a resume, a cleanup, or nothing'
     inputs:
-      hook_url: {type: string, required: true, description: 'The webhook of run-stage of the workspace'}
-      hook_secret: {type: string, required: true, sensitive: true, description: 'The secret of that webhook'}
       config: {type: object, required: true, description: 'opstruss-flow.yaml, as fromYAML reads it'}
       root: {type: string, required: true, description: 'The directory of the workspace'}
       credentials: {type: object, sensitive: true, default: {}, description: 'The value of each secret that opstruss-flow.yaml names'}
+      applied: {type: object, required: true, description: 'The outputs of the setup units: tracker, repos, identities, and skill'}
+      claims: {type: object, default: {}, description: 'kv claim-*: the stages that run'}
+      records: {type: object, default: {}, description: 'kv issue-*: what each issue keeps from stage to stage'}
+      stopped: {type: object, default: {}, description: 'kv stopped-*: the issues that stopped'}
+      paused: {type: object, default: {}, description: 'kv paused-*: the agents whose provider asked to wait'}
+      waiting: {type: string, default: '', description: 'Since when the tracker waits for its quota, or nothing'}
+    outputs:
+      cancel: {type: object, description: 'The runs to cancel, by the name of the issue in kv: claim and run'}
+      end: {type: object, description: 'The claims to drop: claim, and the worker to let go'}
+      reinstall: {type: object, description: 'The issues that a person set run on again: record, before, and stopped'}
+      start: {type: object, description: 'The stages to start: claim, and what kv holds before it'}
+      wait: {type: string, description: 'How long the tracker asked to wait, as 5m0s, or nothing'}
     run: [opstruss-flow, plugin, --catalog, 0.0.1-dev, core, dispatch]
   begin:
     description: 'Takes the claim of a stage, makes the folder of the issue and of its role, and moves the issue to the working state'
