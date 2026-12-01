@@ -1,0 +1,172 @@
+# Two issues from Inbox to Done, by themselves, in a daemon of OpsTruss whose
+# ticks run on their own, with the workspace as init writes it, against the
+# fake services and a fake Orca, whose workers run scripts in place of agents.
+# A person sets run on them, and lets them be merged. The daemon is killed on
+# the way.
+
+[!linux] skip
+
+chmod 0755 bin/opstruss
+chmod 0755 bin/until
+chmod 0755 fakes/orca
+chmod 0755 fakes/specify
+chmod 0755 services/orca/agent
+env PATH=$WORK/bin:$WORK/fakes:$PATH
+env HOME=$WORK/home
+env LINEAR_API_KEY=lin_api_fake GH_AUTHOR_TOKEN=ghp_author GH_REVIEWER_TOKEN=ghp_reviewer FLOW_HOOK_SECRET=hook-secret-value
+env KEPT=$WORK/home/.local/state/opstruss-flow/ws
+env ORCA=$WORK/services/orca
+env APP=$WORK/services/git/acme/app.git
+
+mkdir catalog at
+exec cp -R $FLOW/opstruss.catalog.yaml $FLOW/components $FLOW/plugins catalog
+exec sh -c 'opstruss-flow init ws --team ENG --repo app=https://github.com/acme/app.git --listen 127.0.0.1:$(fake-services port) --dev catalog'
+exec fake-services init services ws/opstruss-flow.yaml
+exec fake-services team services label=Bug label=Feature
+exec fake-services serve services &services&
+exec sh -c 'until [ -s services/proxy ]; do sleep 0.05; done'
+cd ws
+exec sed -i 's/every: 30s/every: 1s/' opstruss.yaml
+exec opstruss-flow validate
+exec fake-services guard . &guard&
+exec opstruss up -d --yes
+
+# Both are planned at once: the agent of each waits for the other. Then one
+# of them waits in the code, where the daemon is killed.
+cp hold.txt hold
+exec fake-services issue ../services ENG-1 '+flow:run' '+Bug' 'title=Empty config panics' 'body=Run it with no file.'
+exec fake-services issue ../services ENG-2 '+flow:run' 'title=Say how to start' 'body=In the README.'
+exec until test -e ../at/ENG-1.dev
+exec sh -c 'kill -9 $(opstruss runs --limit 1 --json | sed -n "s/.*\"pid\": \([0-9]*\).*/\1/p")'
+exec opstruss up -d --yes
+rm hold
+
+# Each is reviewed, and waits for a person.
+exec until issue ENG-1 merge_approval
+exec until issue ENG-2 merge_approval
+exec fake-services show ../services ENG-1
+stdout '^labels Bug flow:run$'
+stdout 'OpsTruss Flow\*\*: pass, now in merge_approval'
+stdout '^- Pull requests: https://github.com/acme/app/pull/[12]$'
+exec fake-services show ../services ENG-2
+stdout '^labels flow:run type:docs$'
+exec fake-services pulls ../services acme/app
+stdout 'open by author, fix/empty-config into main$'
+stdout 'open by author, docs/how-to-start into main$'
+stdout -count=2 '^review approved by reviewer: Good\.$'
+exec git -C $APP rev-list --count main
+stdout '^1$'
+
+# No agent worked twice on a step, and each was let go.
+exec sh -c 'sort ../at/steps | uniq -d'
+! stdout .
+exec fake-services orca-show $ORCA
+! stdout 'started, (succeeded|ready|stopped)$'
+stdout -count=10 'succeeded, released$'
+
+# A person lets them be merged, and nothing is left of them but what was
+# written on the way.
+exec fake-services issue ../services ENG-1 state=ready_merge
+exec until issue ENG-1 done
+exec fake-services issue ../services ENG-2 state=ready_merge
+exec until issue ENG-2 done
+exec until gone $KEPT/worktrees/ENG-1
+exec until gone $KEPT/worktrees/ENG-2
+exec sh -c 'git -C $APP log --reverse "--format=%an: %s" main | sed "s/ (#[12])\$//"'
+cmp stdout ../want/log
+exists specs/archive/ENG-1/spec.md specs/archive/ENG-2/tasks.md
+! exec opstruss state pull _kv/claim-eng-1
+! exec opstruss state pull _kv/issue-eng-2
+exec fake-services orca $ORCA project setups --environment local --json
+! stdout ENG-
+exec git -C $KEPT/repos/app for-each-ref --format=%(refname) refs/heads
+! stdout .
+! exec grep -rlE 'ghp_|lin_api' $KEPT specs
+
+kill -INT guard
+wait guard
+stdout 'stopped the daemon'
+
+-- ws/hold.txt --
+-- bin/opstruss --
+#!/bin/sh
+PATH=${PATH#*:}
+HTTPS_PROXY=$(cat "$WORK/services/proxy") || exit
+https_proxy=$HTTPS_PROXY
+SSL_CERT_FILE=$WORK/services/ca.pem
+export PATH HTTPS_PROXY https_proxy SSL_CERT_FILE
+exec opstruss "$@"
+-- bin/until --
+#!/bin/sh
+# until issue <issue> <state>, until gone <path>, or until <command>: waits
+# for it, for two minutes.
+check() {
+  case $1 in
+  issue) fake-services show ../services "$2" | grep -q "^state $3\$" ;;
+  gone) [ ! -e "$2" ] ;;
+  *) "$@" ;;
+  esac
+}
+for i in $(seq 600); do
+  check "$@" && exit
+  sleep 0.2
+done
+echo "waited for $*" >&2
+fake-services show ../services ENG-1 >&2
+fake-services show ../services ENG-2 >&2
+opstruss logs run-stage >&2
+exit 1
+-- fakes/specify --
+#!/bin/sh
+exec fake-services specify "$@"
+-- fakes/orca --
+#!/bin/sh
+exec fake-services orca "$HOME/../services/orca" "$@"
+-- services/orca/agent --
+#!/bin/sh
+# Plays the agent of a step, by its stage and its name.
+work=$HOME/..
+issue=${1%% *}
+step=${1#* }
+stage=${step%%:*}
+step=${step#*: }
+docs=specs/$issue
+app=../../repos/app
+echo "$issue $stage $step" >> "$work/at/steps"
+touch "$work/at/$issue.$stage"
+result() { printf "$@" > "$docs/result.json"; }
+case $stage.$step in
+plan.plan)
+  # A bug is planned in one step, and the rest in three.
+  until [ -e "$work/at/ENG-1.plan" ] && [ -e "$work/at/ENG-2.plan" ]; do sleep 0.1; done
+  printf '# Spec of %s\n' "$issue" > $docs/spec.md
+  printf '# Plan of %s\n' "$issue" > $docs/plan.md
+  printf -- '- [ ] T001 Do it\n' > $docs/tasks.md
+  [ "$issue" = ENG-2 ] || result '{"verdict": "pass", "summary": "Planned.", "scope": ["app"]}' ;;
+plan.specify)
+  until [ -e "$work/at/ENG-1.plan" ]; do sleep 0.1; done
+  printf '# Spec of %s\n' "$issue" > $docs/spec.md ;;
+plan.tasks)
+  printf -- '- [ ] T001 Do it\n' > $docs/tasks.md
+  result '{"verdict": "pass", "summary": "Planned.", "scope": ["app"], "issue_type": "docs"}' ;;
+plan_review.review)
+  result '{"verdict": "pass", "summary": "Fine."}' ;;
+dev.implement)
+  sed -i 's/\[ \]/[X]/' $docs/tasks.md
+  case $issue in
+  ENG-1)
+    while [ -e "$work/ws/hold" ]; do sleep 0.1; done
+    printf 'fixed\n' > $app/main.txt
+    result '{"verdict": "pass", "summary": "Done.", "change": {"slug": "empty-config", "repos": {"app": {"subject": "avoid a panic"}}}}' ;;
+  ENG-2)
+    printf 'Run it.\n' >> $app/README.md
+    result '{"verdict": "pass", "summary": "Done.", "change": {"slug": "how-to-start", "repos": {"app": {"subject": "say how to start"}}}}' ;;
+  esac ;;
+review.review)
+  result '{"verdict": "pass", "summary": "Fine.", "actions": [{"type": "review", "repo": "app", "body": "Good."}]}' ;;
+*) exit 3 ;;
+esac
+-- want/log --
+A Person: start
+author: fix: avoid a panic
+author: docs: say how to start
