@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/opstruss/flow/internal/catalog"
 	"github.com/opstruss/flow/internal/config"
 	"github.com/opstruss/flow/internal/plugin"
 	"github.com/opstruss/flow/internal/version"
@@ -33,6 +34,7 @@ Usage:
 Commands:
   init [dir]   make a workspace, or add what a folder lacks, without writing over a file
   validate     check opstruss-flow.yaml, without the daemon
+  upgrade      move the workspace to this version of opstruss-flow
   version      print the version, and the version of opstruss-flow.yaml that it reads
 
 Run opstruss-flow <command> -h for the flags of a command.
@@ -62,6 +64,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return validateCmd(args[1:], stdout, stderr)
 	case "init":
 		return initCmd(args[1:], stdout, stderr)
+	case "upgrade":
+		return upgradeCmd(args[1:], stdout, stderr)
 	case "plugin":
 		// Hidden: only the manifests of the catalog call it.
 		err := plugin.Main(args[1:], stdout)
@@ -164,16 +168,26 @@ func validateCmd(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "opstruss-flow: %s: %v\n", path, err)
 		return exitFailure
 	}
+	// A catalog of another version refuses every call.
+	st, err := catalog.Look(filepath.Dir(path))
+	if err != nil {
+		fmt.Fprintf(stderr, "opstruss-flow: %v\n", err)
+		return exitFailure
+	}
+	other := ""
+	if !st.Missing && st.Version != version.Version {
+		other = another(st)
+	}
 	if *asJSON {
 		type item struct {
 			Path    string `json:"path,omitempty"`
-			Line    int    `json:"line,omitempty"`
+			Line    int    `json:"line,omitzero"`
 			Message string `json:"message"`
 		}
 		out := struct {
 			Valid  bool   `json:"valid"`
 			Errors []item `json:"errors"`
-		}{Valid: len(errs) == 0, Errors: []item{}}
+		}{Valid: len(errs) == 0 && other == "", Errors: []item{}}
 		for _, e := range errs {
 			p := ""
 			if e.Path != "" {
@@ -181,10 +195,11 @@ func validateCmd(args []string, stdout, stderr io.Writer) int {
 			}
 			out.Errors = append(out.Errors, item{p, e.Line, e.Msg})
 		}
+		if other != "" {
+			out.Errors = append(out.Errors, item{Path: catalog.Dir, Message: other})
+		}
 		b, _ := json.Marshal(out)
 		fmt.Fprintf(stdout, "%s\n", b)
-	} else if len(errs) == 0 {
-		fmt.Fprintf(stdout, "%s: valid\n", file)
 	} else {
 		for _, e := range errs {
 			where := file
@@ -193,8 +208,14 @@ func validateCmd(args []string, stdout, stderr io.Writer) int {
 			}
 			fmt.Fprintf(stdout, "%s: %s\n", where, e.Error())
 		}
+		if len(errs) == 0 {
+			fmt.Fprintf(stdout, "%s: valid\n", file)
+		}
+		if other != "" {
+			fmt.Fprintf(stdout, "%s: %s\n", catalog.Dir, other)
+		}
 	}
-	if len(errs) > 0 {
+	if len(errs) > 0 || other != "" {
 		return exitFailure
 	}
 	return exitOK

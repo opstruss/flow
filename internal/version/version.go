@@ -13,17 +13,6 @@ const Version = "0.0.1-dev"
 // Config is the version of opstruss-flow.yaml that this build reads.
 const Config = 1
 
-// Released reports whether Version is the version of a release, which
-// uses: of a workspace can pin.
-func Released() bool {
-	for _, c := range Version {
-		if c == '-' || c == '+' {
-			return false
-		}
-	}
-	return true
-}
-
 // Check refuses a call from a catalog of another version, since the
 // manifests and the binary of one tag are made for each other.
 func Check(catalog string) error {
@@ -31,6 +20,6 @@ func Check(catalog string) error {
 		return nil
 	}
 	return fmt.Errorf("the catalog of OpsTruss Flow is %s and opstruss-flow is %s; "+
-		"install opstruss-flow %s, or pin uses: in opstruss.yaml to v%s",
+		"install opstruss-flow %s, or run opstruss-flow upgrade in the workspace, which writes the catalog of %s",
 		catalog, Version, catalog, Version)
 }

@@ -1,7 +1,7 @@
 # init makes a workspace that OpsTruss reads: with --dev, uses: points to
 # this clone, and both validate commands pass. What no flag gives stays an
 # example, which validate refuses until it is filled in, and a second init
-# keeps every file.
+# keeps every file. Without --dev, the workspace has a catalog of its own.
 
 env HOME=$WORK/home
 
@@ -34,3 +34,24 @@ stdout 'fill in opstruss-flow.yaml what opstruss-flow validate names'
 ! exec opstruss-flow validate -C bare
 stdout '^opstruss-flow.yaml:\d+: tracker.team: <TEAM> is the example that init wrote'
 stdout '^opstruss-flow.yaml:\d+: repos.app.url: https://github.com/<owner>/<repo>.git is the example'
+
+# Without --dev, the workspace gets the catalog that the binary brings, and
+# upgrade moves it to another version.
+exec opstruss-flow init own --team ENG --repo app=https://github.com/acme/app.git
+stdout '^wrote  .opstruss-flow/, the catalog of opstruss-flow '
+cd own
+exec opstruss validate
+stdout '^valid$'
+exec opstruss uses
+stdout '^flow +catalog +\./\.opstruss-flow '
+exec opstruss-flow validate
+exec sed -i 's/--catalog, [^,]*,/--catalog, 0.0.0,/' .opstruss-flow/plugins/core/opstruss.plugin.yaml .opstruss-flow/plugins/tracker/opstruss.plugin.yaml
+! exec opstruss-flow validate
+stdout '^.opstruss-flow: it is of 0.0.0, and this is opstruss-flow .*: opstruss-flow upgrade writes it anew$'
+! exec opstruss plan flow/tracker
+stdout 'flow/tracker \| opstruss-flow: the catalog of OpsTruss Flow is 0.0.0 and opstruss-flow is .*; install opstruss-flow 0.0.0, or run opstruss-flow upgrade'
+exec opstruss-flow upgrade
+stdout '^wrote  .opstruss-flow/, the catalog of opstruss-flow .*, in place of 0.0.0$'
+exec opstruss-flow validate
+! exec opstruss plan flow/tracker
+stdout 'flow/tracker \| linear: '

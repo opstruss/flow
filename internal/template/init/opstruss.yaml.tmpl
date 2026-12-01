@@ -7,7 +7,7 @@ include: [workflows/*.yaml]
 daemon:
   listen: [[.Listen]]           # one port per workspace on the same host
 uses:
-  flow: [[.Uses]]
+  flow: [[.Uses]]   # the catalog of OpsTruss Flow
 secrets:
   linear: {env: LINEAR_API_KEY}           # the API key of the tracker
   gh_author: {env: GH_AUTHOR_TOKEN}       # identities.author of opstruss-flow.yaml

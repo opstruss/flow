@@ -121,14 +121,115 @@ func TestInitFlags(t *testing.T) {
 			t.Errorf("%v: %d %q, want %q", c.args, code, errOut, c.msg)
 		}
 	}
-	if !version.Released() {
-		code, _, errOut := run(t, "init", dir)
-		if code != exitFailure || !strings.Contains(errOut, "development build") {
-			t.Errorf("init of a development build without --dev: %d %q", code, errOut)
-		}
-	}
 	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
 		t.Errorf("init that failed wrote %d files", len(entries))
+	}
+}
+
+// The binary brings its catalog, which upgrade writes anew.
+func TestCatalog(t *testing.T) {
+	dir := t.TempDir()
+	core := filepath.Join(dir, ".opstruss-flow", "plugins", "core", "opstruss.plugin.yaml")
+	read := func(file string) string {
+		t.Helper()
+		b, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	if code, _, errOut := run(t, "upgrade", "-C", dir); code != exitFailure || !strings.Contains(errOut, "no .opstruss-flow/ here, which opstruss-flow init writes") {
+		t.Errorf("upgrade of a folder that is no workspace: %d %s", code, errOut)
+	}
+	code, out, errOut := run(t, "init", dir, "--team", "ENG", "--repo", "app=https://github.com/acme/app.git")
+	if code != 0 || !strings.Contains(out, "wrote  .opstruss-flow/, the catalog of opstruss-flow "+version.Version+"\n") {
+		t.Fatalf("init: %d %s %s", code, out, errOut)
+	}
+	if ws := read(filepath.Join(dir, "opstruss.yaml")); !strings.Contains(ws, "  flow: ./.opstruss-flow ") {
+		t.Errorf("opstruss.yaml: %s", ws)
+	}
+	// It is the catalog of this tree, whole.
+	n := 0
+	for _, root := range []string{"opstruss.catalog.yaml", "components", "plugins"} {
+		err := filepath.WalkDir(filepath.Join(repoRoot, root), func(path string, d os.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return err
+			}
+			rel, _ := filepath.Rel(repoRoot, path)
+			if read(path) != read(filepath.Join(dir, ".opstruss-flow", rel)) {
+				t.Errorf("%s is another", rel)
+			}
+			n++
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n < 9 {
+		t.Errorf("%d files", n)
+	}
+	if text := read(filepath.Join(dir, ".opstruss-flow", "README.md")); !strings.Contains(text, "OpsTruss Flow "+version.Version) {
+		t.Errorf("README.md: %s", text)
+	}
+	if code, out, _ := run(t, "upgrade", "-C", dir); code != 0 || out != "kept   .opstruss-flow/, the catalog of opstruss-flow "+version.Version+"\n" {
+		t.Errorf("upgrade to the same version: %d %s", code, out)
+	}
+
+	// What a person changed there is told by init, and lost by upgrade.
+	if err := os.WriteFile(filepath.Join(dir, ".opstruss-flow", "opstruss.catalog.yaml"), []byte("mine\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, out, _ := run(t, "init", dir); code != 0 || !strings.Contains(out, "kept   .opstruss-flow/\n       it is not as opstruss-flow "+version.Version+" writes it: opstruss-flow upgrade writes it anew\n") {
+		t.Errorf("init: %d %s", code, out)
+	}
+	if code, out, _ := run(t, "validate", "-C", dir); code != 0 {
+		t.Errorf("validate: %d %s", code, out)
+	}
+
+	// Another version is refused.
+	if err := os.WriteFile(core, []byte(strings.ReplaceAll(read(core), "--catalog, "+version.Version, "--catalog, 0.0.0")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stray := filepath.Join(dir, ".opstruss-flow", "plugins", "gone", "opstruss.plugin.yaml")
+	if err := os.MkdirAll(filepath.Dir(stray), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(stray, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	other := "it is of 0.0.0, and this is opstruss-flow " + version.Version + ": opstruss-flow upgrade writes it anew"
+	if code, out, _ := run(t, "validate", "-C", dir); code != exitFailure || out != "opstruss-flow.yaml: valid\n.opstruss-flow: "+other+"\n" {
+		t.Errorf("validate: %d %s", code, out)
+	}
+	if code, out, _ := run(t, "validate", "-C", dir, "--json"); code != exitFailure || !strings.Contains(out, `"valid":false`) || !strings.Contains(out, `"path":".opstruss-flow","message":"`+other) {
+		t.Errorf("validate --json: %d %s", code, out)
+	}
+	if code, out, _ := run(t, "upgrade", "-C", dir); code != 0 || !strings.Contains(out, "wrote  .opstruss-flow/, the catalog of opstruss-flow "+version.Version+", in place of 0.0.0\n") ||
+		!strings.Contains(out, "opstruss up -d") {
+		t.Errorf("upgrade: %d %s", code, out)
+	}
+	if _, err := os.Stat(stray); !os.IsNotExist(err) {
+		t.Errorf("a file of the catalog before: %v", err)
+	}
+	for _, d := range []string{".opstruss-flow.new", ".opstruss-flow.old"} {
+		if _, err := os.Stat(filepath.Join(dir, d)); !os.IsNotExist(err) {
+			t.Errorf("%s is left: %v", d, err)
+		}
+	}
+	if code, out, _ := run(t, "validate", "-C", dir); code != 0 {
+		t.Errorf("validate after upgrade: %d %s", code, out)
+	}
+
+	// A workspace that uses a clone has no copy.
+	dev := t.TempDir()
+	for range 2 {
+		if code, out, _ := run(t, "init", dev, "--dev", repoRoot); code != 0 || strings.Contains(out, ".opstruss-flow/") {
+			t.Errorf("init --dev: %d %s", code, out)
+		}
+	}
+	if code, out, _ := run(t, "init", dev); code != 0 || strings.Contains(out, ".opstruss-flow/") {
+		t.Errorf("init of a workspace that uses a clone: %d %s", code, out)
 	}
 }
 

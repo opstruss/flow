@@ -11,9 +11,8 @@ env HOME=$WORK/home
 env LINEAR_API_KEY=lin_api_fake GH_AUTHOR_TOKEN=ghp_author GH_REVIEWER_TOKEN=ghp_reviewer FLOW_HOOK_SECRET=hook-secret-value
 env WORK_DIR=$WORK/home/.local/state/opstruss-flow/ws
 
-mkdir catalog services
-exec cp -R $FLOW/opstruss.catalog.yaml $FLOW/components $FLOW/plugins catalog
-exec sh -c 'opstruss-flow init ws --team ENG --repo app=https://github.com/acme/app.git --listen 127.0.0.1:$(fake-services port) --dev catalog'
+mkdir services
+exec sh -c 'opstruss-flow init ws --team ENG --repo app=https://github.com/acme/app.git --listen 127.0.0.1:$(fake-services port)'
 exec fake-services init services ws/opstruss-flow.yaml
 exec fake-services team services label=Bug label=Feature
 exec fake-services serve services &services&

@@ -11,23 +11,26 @@ runs on [OpsTruss](https://github.com/opstruss/opstruss).
 
 ## Status
 
-There is no release yet. `opstruss-flow init` and `opstruss-flow validate`
-work; the flow itself is being built.
+There is no release yet. The flow goes from plan to merge in the tests,
+against fakes of the services that it uses, and has not run with the real
+ones yet.
 
 ## Shape
 
-One Go program, `opstruss-flow`, and an OpsTruss catalog in the same
-repository, released together from one tag:
+One Go program, `opstruss-flow`, which carries the OpsTruss catalog of the
+same repository:
 
 | Path | What it is |
 |---|---|
-| `cmd/opstruss-flow/` | the program: `init`, `validate`, `version`, and the tasks that the plugins run |
+| `cmd/opstruss-flow/` | the program: `init`, `validate`, `upgrade`, `version`, and the tasks that the plugins run |
 | `components/delivery/` | the flow from issue to merge, as an OpsTruss component |
 | `plugins/` | thin manifests, one for each part of the flow, each running the same program |
 | `tests/` | scripts that run the program and OpsTruss |
 
-A workspace is made with `opstruss-flow init`, checked with
-`opstruss-flow validate`, and runs with `opstruss up -d`.
+A workspace is made with `opstruss-flow init`, which puts the catalog into
+`.opstruss-flow/`, checked with `opstruss-flow validate`, and runs with
+`opstruss up -d`. `opstruss-flow upgrade` writes the catalog of another version
+of the program.
 
 ## Develop
 

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -10,6 +11,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/opstruss/flow/internal/catalog"
 	"github.com/opstruss/flow/internal/config"
 	"github.com/opstruss/flow/internal/template"
 	"github.com/opstruss/flow/internal/version"
@@ -69,6 +71,10 @@ func initCmd(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stdout, "wrote  %s\n", f.Path)
 		}
 	}
+	if err := initCatalog(dir, stdout); err != nil {
+		fmt.Fprintf(stderr, "opstruss-flow: %v\n", err)
+		return exitFailure
+	}
 	fmt.Fprint(stdout, "\nNext:\n")
 	step := 1
 	if strings.Contains(data.Team, "<") || len(repos) == 0 {
@@ -79,6 +85,42 @@ func initCmd(args []string, stdout, stderr io.Writer) int {
 		"     the secrets of opstruss.yaml\n", step)
 	fmt.Fprintf(stdout, "  %d. opstruss up -d\n", step+1)
 	return exitOK
+}
+
+// initCatalog writes the catalog of this version into a workspace that uses
+// it, and that has none.
+func initCatalog(dir string, stdout io.Writer) error {
+	b, err := os.ReadFile(filepath.Join(dir, "opstruss.yaml"))
+	if err != nil || !usesCatalog.Match(b) {
+		return err
+	}
+	st, err := catalog.Look(dir)
+	switch {
+	case err != nil:
+		return err
+	case st.Missing:
+		fmt.Fprintf(stdout, "wrote  %s/, the catalog of opstruss-flow %s\n", catalog.Dir, version.Version)
+		return catalog.Write(dir)
+	}
+	fmt.Fprintf(stdout, "kept   %s/\n", catalog.Dir)
+	if !st.Same {
+		fmt.Fprintf(stdout, "       %s\n", another(st))
+	}
+	return nil
+}
+
+// usesCatalog matches an opstruss.yaml that uses the catalog in the
+// workspace.
+var usesCatalog = regexp.MustCompile(`(?m)^\s*flow:\s*["']?` + regexp.QuoteMeta(catalog.Uses) + `["']?\s*(#.*)?$`)
+
+// another says that the catalog of a workspace is not the one of this
+// version.
+func another(st catalog.State) string {
+	is := "not as opstruss-flow " + version.Version + " writes it"
+	if st.Version != version.Version {
+		is = "of " + cmp.Or(st.Version, "another version") + ", and this is opstruss-flow " + version.Version
+	}
+	return "it is " + is + ": opstruss-flow upgrade writes it anew"
 }
 
 // initData is what init writes, from its flags.
@@ -127,11 +169,8 @@ func initData(dir, name, team, listen, dev string, repos []string) (template.Ini
 			return template.Init{}, err
 		}
 		data.Uses = uses
-	case !version.Released():
-		return template.Init{}, fmt.Errorf("this opstruss-flow is the development build %s, which no release has; "+
-			"give --dev with the path of the clone that it was built from", version.Version)
 	default:
-		data.Uses = "github.com/opstruss/flow@v" + version.Version
+		data.Uses = catalog.Uses
 	}
 	return data, nil
 }
