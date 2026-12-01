@@ -74,6 +74,21 @@ func changeGitHub(dir string, fn func(d *githubtest.Data) error) error {
 	return saveGitHub(dir, data)
 }
 
+// member reports whether the account of a token belongs to the repository of
+// a path, as /acme/app.git/info/refs.
+func member(dir, token, path string) bool {
+	is := false
+	err := changeGitHub(dir, func(d *githubtest.Data) error {
+		parts := strings.Split(path, "/")
+		if len(parts) > 2 {
+			r := d.Repo(parts[1], strings.TrimSuffix(parts[2], ".git"))
+			is = r != nil && slices.Contains(r.Members, d.Logins[token])
+		}
+		return nil
+	})
+	return err == nil && is
+}
+
 // githubAPI answers the calls of the API of GitHub.
 func githubAPI(dir string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -144,6 +159,8 @@ func editRepository(r *githubtest.Repo, what, value string) (err error) {
 		r.Public = value != "no"
 	case "approvals":
 		r.Approvals, err = strconv.Atoi(value)
+	case "members":
+		r.Members = strings.Split(value, ",")
 	default:
 		return fmt.Errorf("no edit %s of a repository", what)
 	}

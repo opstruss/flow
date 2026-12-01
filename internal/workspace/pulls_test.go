@@ -147,27 +147,43 @@ func TestConflictDoc(t *testing.T) {
 func TestTemplates(t *testing.T) {
 	p := newPublishing(t)
 	clone := git.Git{Dir: p.c.CloneDir(p.cfg, "source")}
+	owners := ""
 	read := func(kinds ...string) RepoTemplates {
 		t.Helper()
 		if err := clone.Fetch(ctx, p.c.URL); err != nil {
 			t.Fatal(err)
 		}
-		docs, err := p.dirs.Templates(ctx, p.cfg, "source", "main", kinds...)
-		if err != nil {
-			t.Fatal(err)
+		docs, unclear, err := p.dirs.Templates(ctx, p.cfg, "source", "main", owners, kinds...)
+		if err != nil || len(unclear) > 0 {
+			t.Fatal(unclear, err)
 		}
 		return docs
 	}
 	if docs := read(); docs != (RepoTemplates{}) {
 		t.Errorf("got %v", docs)
 	}
+	// That of the owner is for a repository that has none.
+	owners = "owner\n"
+	if docs := read(); docs != (RepoTemplates{Pull: "owner\n"}) {
+		t.Errorf("got %v", docs)
+	}
+	p.push("main", "PULL_REQUEST_TEMPLATE/bug.md", "bug\n")
+	if docs := read("chore"); docs.Pull != "bug\n" {
+		t.Errorf("the only one of several: %q", docs)
+	}
+	p.push("main", "PULL_REQUEST_TEMPLATE/Feat.md", "feat\n")
+	if err := clone.Fetch(ctx, p.c.URL); err != nil {
+		t.Fatal(err)
+	}
+	docs, unclear, err := p.dirs.Templates(ctx, p.cfg, "source", "main", owners, "chore", "chore")
+	if want := []string{"PULL_REQUEST_TEMPLATE/Feat.md", "PULL_REQUEST_TEMPLATE/bug.md"}; err != nil || docs.Pull != "" || !slices.Equal(unclear, want) {
+		t.Errorf("several: %q, %q, %v", docs, unclear, err)
+	}
 	p.push("main", "docs/pull_request_template.md", "docs\n")
 	p.push("main", ".gitmessage", "# a comment\nsubject\n\nbody\n")
 	if docs := read(); docs.Pull != "docs\n" || docs.Commit != "subject\n\nbody\n" {
 		t.Errorf("got %q", docs)
 	}
-	p.push("main", "PULL_REQUEST_TEMPLATE/bug.md", "bug\n")
-	p.push("main", "PULL_REQUEST_TEMPLATE/Feat.md", "feat\n")
 	for kinds, want := range map[string]string{"bug fix": "bug\n", "feature feat": "feat\n", "chore chore": "docs\n"} {
 		if docs := read(strings.Fields(kinds)...); docs.Pull != want {
 			t.Errorf("%s: %q", kinds, docs)
@@ -182,7 +198,7 @@ func TestTemplates(t *testing.T) {
 		t.Errorf("got %q", docs)
 	}
 	p.cfg.Repos["source"].PRTemplate = "none.md"
-	if _, err := p.dirs.Templates(ctx, p.cfg, "source", "main"); err == nil || !strings.Contains(err.Error(), "main of source has no file none.md, which repos.source.pr_template names") {
+	if _, _, err := p.dirs.Templates(ctx, p.cfg, "source", "main", ""); err == nil || !strings.Contains(err.Error(), "main of source has no file none.md, which repos.source.pr_template names") {
 		t.Errorf("got %v", err)
 	}
 }

@@ -10,6 +10,7 @@ chmod 0755 bin/opstruss
 chmod 0755 bin/stage-of
 chmod 0755 bin/person
 chmod 0755 fakes/orca
+chmod 0755 fakes/specify
 chmod 0755 services/orca/agent
 env PATH=$WORK/bin:$WORK/fakes:$PATH
 env HOME=$WORK/home
@@ -20,7 +21,6 @@ env APP=$WORK/services/git/acme/app.git
 
 mkdir catalog
 exec cp -R $FLOW/opstruss.catalog.yaml $FLOW/components $FLOW/plugins catalog
-exec cp -R $FLOW/tests/fake-services/plugins catalog
 exec sh -c 'opstruss-flow init ws --team ENG --repo app=https://github.com/acme/app.git --listen 127.0.0.1:$(fake-services port) --dev catalog'
 exec fake-services init services ws/opstruss-flow.yaml
 exec fake-services serve services &services&
@@ -235,8 +235,6 @@ stdout 'stopped the daemon'
 -- specs/tasks.md --
 - [ ] T001 Do it
 -- ws/hold.txt --
--- ws/.claude/skills/speckit-implement/SKILL.md --
-implement
 -- hooks/holds --
 #!/bin/sh
 echo x >> ../../../../pushing
@@ -267,6 +265,9 @@ git fetch --quiet ../app.git "$1" && git checkout --quiet --force --detach FETCH
 printf '%s\n' "$3" > "$2"
 git add . && git -c user.name=Ann -c user.email=ann@example.invalid commit --quiet -m "change $2" &&
   git push --quiet ../app.git "HEAD:refs/heads/$1"
+-- fakes/specify --
+#!/bin/sh
+exec fake-services specify "$@"
 -- fakes/orca --
 #!/bin/sh
 exec fake-services orca "$HOME/../services/orca" "$@"
@@ -323,6 +324,11 @@ fix: avoid a panic
 It starts without a file.
 -- want/reviewer --
 ./.specify/feature.json
+./.specify/integration.json
+./.specify/scripts/bash/common.sh
+./.specify/templates/plan-template.md
+./.specify/templates/spec-template.md
+./.specify/templates/tasks-template.md
 ./AGENTS.md
 ./CLAUDE.md
 ./specs/ENG-1/checks.md

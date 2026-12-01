@@ -8,6 +8,7 @@
 chmod 0755 bin/opstruss
 chmod 0755 bin/stage-of
 chmod 0755 fakes/orca
+chmod 0755 fakes/specify
 chmod 0755 services/orca/agent
 env PATH=$WORK/bin:$WORK/fakes:$PATH
 env HOME=$WORK/home
@@ -17,7 +18,6 @@ env ORCA=$WORK/services/orca
 
 mkdir catalog
 exec cp -R $FLOW/opstruss.catalog.yaml $FLOW/components $FLOW/plugins catalog
-exec cp -R $FLOW/tests/fake-services/plugins catalog
 exec sh -c 'opstruss-flow init ws --team ENG --repo app=https://github.com/acme/app.git --listen 127.0.0.1:$(fake-services port) --dev catalog'
 exec fake-services init services ws/opstruss-flow.yaml
 exec fake-services serve services &services&
@@ -277,7 +277,7 @@ exec fake-services pulls ../services acme/app
 stdout '^#1 open by author, fix/empty-config into main$'
 stdout '^fix: avoid a panic$'
 exec git -C ../services/git/acme/app.git show --stat --format=%an,%ae,%B fix/empty-config
-stdout '^author,author@users.noreply.example.invalid,fix: avoid a panic$'
+stdout '^author,1\+author@users.noreply.github.com,fix: avoid a panic$'
 stdout 'fixed'
 stdout 'new.txt'
 ! stdout specs
@@ -325,16 +325,6 @@ tasks:
 -- ws/rules/all.md --
 Always be brief.
 -- ws/hold.txt --
--- ws/.specify/templates/spec-template.md --
-# Spec
--- ws/.claude/skills/speckit-specify/SKILL.md --
-specify
--- ws/.claude/skills/speckit-plan/SKILL.md --
-plan
--- ws/.claude/skills/speckit-tasks/SKILL.md --
-tasks
--- ws/.claude/skills/speckit-implement/SKILL.md --
-implement
 -- bin/opstruss --
 #!/bin/sh
 PATH=${PATH#*:}
@@ -349,6 +339,9 @@ exec opstruss "$@"
 opstruss tick -d || exit
 while opstruss runs --limit 0 --json | grep -q '"status": "running"'; do sleep 0.1; done
 opstruss logs run-stage
+-- fakes/specify --
+#!/bin/sh
+exec fake-services specify "$@"
 -- fakes/orca --
 #!/bin/sh
 exec fake-services orca "$HOME/../services/orca" "$@"
@@ -442,7 +435,11 @@ ctx_11 ENG-1 plan: tasks: started, succeeded, released
 ./.claude/skills/speckit-specify/SKILL.md
 ./.claude/skills/speckit-tasks/SKILL.md
 ./.specify/feature.json
+./.specify/integration.json
+./.specify/scripts/bash/common.sh
+./.specify/templates/plan-template.md
 ./.specify/templates/spec-template.md
+./.specify/templates/tasks-template.md
 ./AGENTS.md
 ./CLAUDE.md
 ./specs/ENG-1/board.md
@@ -455,7 +452,11 @@ ctx_11 ENG-1 plan: tasks: started, succeeded, released
 ./.claude/skills/speckit-specify/SKILL.md
 ./.claude/skills/speckit-tasks/SKILL.md
 ./.specify/feature.json
+./.specify/integration.json
+./.specify/scripts/bash/common.sh
+./.specify/templates/plan-template.md
 ./.specify/templates/spec-template.md
+./.specify/templates/tasks-template.md
 ./AGENTS.md
 ./CLAUDE.md
 ./specs/ENG-1/contracts/api.yaml
@@ -469,7 +470,11 @@ ctx_11 ENG-1 plan: tasks: started, succeeded, released
 ./.claude/skills/speckit-specify/SKILL.md
 ./.claude/skills/speckit-tasks/SKILL.md
 ./.specify/feature.json
+./.specify/integration.json
+./.specify/scripts/bash/common.sh
+./.specify/templates/plan-template.md
 ./.specify/templates/spec-template.md
+./.specify/templates/tasks-template.md
 ./AGENTS.md
 ./CLAUDE.md
 ./specs/ENG-1/contracts/api.yaml

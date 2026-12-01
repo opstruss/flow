@@ -11,8 +11,13 @@ import (
 
 // Forge reads and writes the pull requests of repositories, as one identity.
 type Forge interface {
-	// Viewer is the login of the identity.
-	Viewer(ctx context.Context) (string, error)
+	// Viewer is the account of the identity.
+	Viewer(ctx context.Context) (Account, error)
+	// Repository reads a repository, and whether it has a branch.
+	Repository(ctx context.Context, repo Repo, branch string) (*Repository, error)
+	// PullTemplate is the template of pull requests that an owner gives their
+	// repositories that have none, or "".
+	PullTemplate(ctx context.Context, owner string) (string, error)
 	// Find gives the newest pull request of a branch of the repository
 	// itself, or nil when there is none.
 	Find(ctx context.Context, repo Repo, branch string) (*Pull, error)
@@ -38,6 +43,32 @@ type Repo struct {
 }
 
 func (r Repo) String() string { return r.Owner + "/" + r.Name }
+
+// Account is an account of the forge.
+type Account struct {
+	Login string
+	// ID is its number.
+	ID int64
+}
+
+// Repository is what the forge says of a repository.
+type Repository struct {
+	// Default is its default branch, or "" for a repository without commits.
+	Default string
+	// Visibility is public, private, or internal.
+	Visibility string
+	// Archived is true for one that nobody writes to any more.
+	Archived bool
+	// Branch is true when it has the branch that was asked for.
+	Branch bool
+}
+
+// IsPullTemplate reports whether a file is the template of pull requests of
+// its repository, by its name.
+func IsPullTemplate(name string) bool {
+	base, ext, _ := strings.Cut(strings.ToLower(name), ".")
+	return base == "pull_request_template" && (ext == "md" || ext == "txt")
+}
 
 // The states of a pull request.
 const (

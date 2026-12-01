@@ -104,8 +104,9 @@ func TestOpenAndFind(t *testing.T) {
 	s := newSite(t)
 	ctx := context.Background()
 	c := s.as("author")
-	if login, err := c.Viewer(ctx); err != nil || login != "author" {
-		t.Errorf("viewer %q, %v", login, err)
+	who, err := c.Viewer(ctx)
+	if err != nil || who != (forge.Account{Login: "author", ID: 1}) || Email(who) != "1+author@users.noreply.github.com" {
+		t.Errorf("viewer %v, %v", who, err)
 	}
 	if p, err := c.Find(ctx, app, "fix/x"); err != nil || p != nil {
 		t.Errorf("found %v, %v", p, err)
@@ -126,7 +127,7 @@ func TestOpenAndFind(t *testing.T) {
 	if found, err := c.Find(ctx, app, "fix/x"); err != nil || found.Number != 1 {
 		t.Errorf("found %+v, %v", found, err)
 	}
-	_, err := c.Open(ctx, app, forge.NewPull{Head: "fix/x", Base: "main", Title: "again"})
+	_, err = c.Open(ctx, app, forge.NewPull{Head: "fix/x", Base: "main", Title: "again"})
 	if !errors.Is(err, forge.ErrRefused) || !strings.Contains(err.Error(), "already exists") {
 		t.Errorf("opened twice: %v", err)
 	}
@@ -135,6 +136,87 @@ func TestOpenAndFind(t *testing.T) {
 	}
 	if _, err := c.Pull(ctx, app, 9); !errors.Is(err, forge.ErrRefused) {
 		t.Errorf("a pull request that is not there: %v", err)
+	}
+}
+
+func TestRepository(t *testing.T) {
+	s := newSite(t)
+	ctx := context.Background()
+	c := s.as("author")
+	for branch, want := range map[string]forge.Repository{
+		"main":  {Default: "main", Visibility: "private", Branch: true},
+		"fix/x": {Default: "main", Visibility: "private", Branch: true},
+		"none":  {Default: "main", Visibility: "private"},
+		"":      {Default: "main", Visibility: "private"},
+	} {
+		if r, err := c.Repository(ctx, app, branch); err != nil || *r != want {
+			t.Errorf("%q: %+v, %v", branch, r, err)
+		}
+	}
+	s.Edit(func(d *githubtest.Data) { d.Repos[0].Public, d.Repos[0].Archived = true, true })
+	if r, err := s.as("app").Repository(ctx, app, ""); err != nil || r.Visibility != "public" || !r.Archived {
+		t.Errorf("%+v, %v", r, err)
+	}
+	s.Edit(func(d *githubtest.Data) { d.Repos[0].Public = false })
+	if _, err := s.as("app").Repository(ctx, app, ""); !errors.Is(err, forge.ErrRefused) {
+		t.Errorf("one that is not there for the account: %v", err)
+	}
+	s.Edit(func(d *githubtest.Data) {
+		s.git("init", "--quiet", "--bare", "--initial-branch=main", filepath.Join(s.Dir, "git", "acme", "empty.git"))
+		d.Repos = append(d.Repos, &githubtest.Repo{Owner: "acme", Name: "empty", Public: true})
+	})
+	if r, err := c.Repository(ctx, forge.Repo{Owner: "acme", Name: "empty"}, ""); err != nil || r.Default != "" {
+		t.Errorf("one without commits: %+v, %v", r, err)
+	}
+}
+
+// The template of an owner is where GitHub looks for it, in their public
+// repository .github.
+func TestPullTemplate(t *testing.T) {
+	s := newSite(t)
+	ctx := context.Background()
+	c := s.as("author")
+	is := func(what, want string) {
+		t.Helper()
+		if got, err := c.PullTemplate(ctx, "acme"); err != nil || got != want {
+			t.Errorf("%s: %q, %v", what, got, err)
+		}
+	}
+	is("no repository .github", "")
+	bare := filepath.Join(s.Dir, "git", "acme", ".github.git")
+	s.git("init", "--quiet", "--bare", "--initial-branch=main", bare)
+	s.Edit(func(d *githubtest.Data) {
+		d.Repos = append(d.Repos, &githubtest.Repo{Owner: "acme", Name: ".github", Public: true})
+	})
+	is("no commits", "")
+	put := func(file, text string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Join(s.person.Dir, filepath.Dir(file)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		s.commit(file, text)
+		s.git("push", "--quiet", bare, "HEAD:main")
+	}
+	put("profile/README.md", "hello\n")
+	is("no template", "")
+	put("docs/Pull_Request_Template.md", "docs\n")
+	is("in docs", "docs\n")
+	put("PULL_REQUEST_TEMPLATE.txt", "root\n")
+	is("in the root", "root\n")
+	put(".github/pull_request_template.md", "github\n")
+	is("in .github", "github\n")
+	s.Edit(func(d *githubtest.Data) { d.Repos[1].Public, d.Repos[1].Members = false, []string{"author"} })
+	is("not public", "")
+	s.Edit(func(d *githubtest.Data) { d.Repos[1].Public = true })
+	put(".github/pull_request_template.md", strings.Repeat("x", templateMost+1))
+	is("larger than a pull request", "")
+	s.Edit(func(d *githubtest.Data) {
+		d.Failures = []githubtest.Failure{{On: "Folder", Status: 403, Body: `{"message": "Resource not accessible by integration"}`}}
+	})
+	is("none to see", "")
+	c2, _ := answers(t, "500 x", "500 x", "500 x", "500 x")
+	if _, err := c2.PullTemplate(ctx, "acme"); err == nil {
+		t.Error("a server that is down has no template")
 	}
 }
 
@@ -405,15 +487,15 @@ func TestAppToken(t *testing.T) {
 			t.Errorf("claims %s", b)
 		}
 		w.WriteHeader(http.StatusCreated)
-		_, _ = w.Write([]byte(`{"token": "ghs_abc", "expires_at": "2026-01-01T00:00:00Z"}`))
+		_, _ = w.Write([]byte(`{"token": "ghs_abc", "expires_at": "2026-01-01T00:00:00Z", "permissions": {"contents": "write"}}`))
 	}))
 	defer srv.Close()
 	one := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
 	eight := string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pkcs8}))
 	for _, text := range []string{one, eight, strings.ReplaceAll(one, "\n", `\n`)} {
 		a := App{URL: srv.URL, ID: 123, Key: text, now: func() time.Time { return now }}
-		if token, err := a.Token(context.Background(), 456); err != nil || token != "ghs_abc" {
-			t.Errorf("token %q, %v", token, err)
+		if token, err := a.Token(context.Background(), 456); err != nil || token.Text != "ghs_abc" || token.Permissions["contents"] != "write" {
+			t.Errorf("token %v, %v", token, err)
 		}
 	}
 	a := App{URL: srv.URL, ID: 123, Key: one, now: func() time.Time { return now }}

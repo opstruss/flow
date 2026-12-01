@@ -527,6 +527,11 @@ func TestStops(t *testing.T) {
 	if a := find(t, acts, "ENG-2", Stop); !strings.Contains(a.Reason, "profile:fast") {
 		t.Errorf("got %+v", a)
 	}
+	both := issue("ENG-1", "inbox")
+	both.Type, both.Unclear = "bug", "the issue has the types bug and docs, and takes one"
+	if a := find(t, Plan(input(t, both)), "ENG-1", Stop); a.Reason != both.Unclear {
+		t.Errorf("got %+v", a)
+	}
 	// What takes no room does not wait for it.
 	in.Config.Limits.ActiveIssues = 1
 	in.Claims["ENG-9"] = claim("dev", "in_progress", "r9")

@@ -5,6 +5,7 @@
 package lineartest
 
 import (
+	"cmp"
 	"encoding/json/v2"
 	"fmt"
 	"net/http"
@@ -25,28 +26,38 @@ const Key = "lin_api_fake"
 
 // Data is what the fake holds.
 type Data struct {
-	Team   Team     `json:"team"`
-	States []State  `json:"states"`
-	Groups []Label  `json:"groups"`
-	Labels []Label  `json:"labels"`
-	Issues []*Issue `json:"issues"`
+	Team Team `json:"team"`
+	// Teams are the other teams that the key sees.
+	Teams []Team `json:"teams,omitempty"`
+	// Projects are the names of the projects of the team.
+	Projects []string `json:"projects,omitempty"`
+	States   []State  `json:"states"`
+	Groups   []Label  `json:"groups"`
+	Labels   []Label  `json:"labels"`
+	Issues   []*Issue `json:"issues"`
 	// Comments are the comments of every issue, in the order they came.
 	Comments []*Comment `json:"comments"`
 	// Failures are the answers in place of the next ones, one each.
 	Failures []Failure `json:"failures,omitempty"`
+	// Last numbers what is made.
+	Last int `json:"last"`
 }
 
-// Team is the team of the fake.
+// Team is a team of the fake. One that inherits has the states of its
+// parent team, which are not for it to change.
 type Team struct {
-	ID  string `json:"id"`
-	Key string `json:"key"`
+	ID       string `json:"id"`
+	Key      string `json:"key"`
+	Inherits bool   `json:"inherits,omitempty"`
 }
 
 // State is a state of the team.
 type State struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
-	Type string `json:"type"`
+	ID       string  `json:"id"`
+	Name     string  `json:"name"`
+	Type     string  `json:"type"`
+	Color    string  `json:"color"`
+	Position float64 `json:"position"`
 }
 
 // Label is a label, with its group, or a label group.
@@ -54,6 +65,12 @@ type Label struct {
 	ID    string `json:"id"`
 	Name  string `json:"name"`
 	Group string `json:"group,omitempty"`
+	// Workspace is true for one of the workspace, which every team can use,
+	// and Multi for a group of which an issue can have several labels.
+	Workspace   bool   `json:"workspace,omitempty"`
+	Multi       bool   `json:"multi,omitempty"`
+	Color       string `json:"color,omitempty"`
+	Description string `json:"description,omitempty"`
 }
 
 // Issue is an issue of the team.
@@ -181,6 +198,30 @@ func (d *Data) StateName(is *Issue) string {
 	return ""
 }
 
+// StateNamed is the id of the state with a name, in any case.
+func (d *Data) StateNamed(name string) string {
+	for _, st := range d.States {
+		if strings.EqualFold(st.Name, name) {
+			return st.ID
+		}
+	}
+	return ""
+}
+
+// InOrder are the states of the team as Linear shows them: by their types,
+// then by their positions.
+func (d *Data) InOrder() []State {
+	types := []string{"triage", "backlog", "unstarted", "started", "completed", "canceled", "duplicate"}
+	out := slices.Clone(d.States)
+	slices.SortStableFunc(out, func(a, b State) int {
+		if n := cmp.Compare(slices.Index(types, a.Type), slices.Index(types, b.Type)); n != 0 {
+			return n
+		}
+		return cmp.Compare(a.Position, b.Position)
+	})
+	return out
+}
+
 // LabelNames are the labels of an issue, as flow:run.
 func (d *Data) LabelNames(is *Issue) []string {
 	var out []string
@@ -221,13 +262,18 @@ func (d *Data) Add(key, state string, labels ...string) *Issue {
 // LabelID is the id of a label by its name with its group, as flow:run; an
 // unknown one is made.
 func (d *Data) LabelID(name string) string {
-	group, label, _ := strings.Cut(name, ":")
+	group, label, grouped := strings.Cut(name, ":")
+	for _, l := range d.Labels {
+		if !grouped && strings.EqualFold(l.Name, name) {
+			return l.ID
+		}
+	}
 	for _, g := range d.Groups {
 		if g.Name != group {
 			continue
 		}
 		for _, l := range d.Labels {
-			if l.Group == g.ID && l.Name == label {
+			if strings.EqualFold(l.Name, label) {
 				return l.ID
 			}
 		}
@@ -247,8 +293,8 @@ func NewData(key string, states [][2]string) (Data, tracker.Applied) {
 	d := Data{Team: Team{ID: "team-" + strings.ToLower(key), Key: key}}
 	a := tracker.Applied{Team: d.Team.ID, States: map[string]string{}, Groups: map[string]string{},
 		Labels: map[string]map[string]string{}, Teams: []string{key}}
-	for _, st := range states {
-		d.States = append(d.States, State{ID: "state-" + st[0], Name: st[0], Type: st[1]})
+	for i, st := range states {
+		d.States = append(d.States, State{ID: "state-" + st[0], Name: st[0], Type: st[1], Color: "#e2e2e2", Position: float64(i)})
 		a.States[st[0]] = "state-" + st[0]
 	}
 	for _, g := range []string{tracker.GroupFlow, tracker.GroupType, tracker.GroupProfile} {
@@ -260,6 +306,18 @@ func NewData(key string, states [][2]string) (Data, tracker.Applied) {
 		a.Labels[tracker.GroupFlow][l] = d.LabelID("flow:" + l)
 	}
 	return d, a
+}
+
+// Fresh is a team with the key as Linear makes one.
+func Fresh(key string) Data {
+	d := Data{Team: Team{ID: "team-" + strings.ToLower(key), Key: key}}
+	for i, st := range []State{{Name: "Backlog", Type: "backlog", Color: "#bec2c8"}, {Name: "Todo", Type: "unstarted", Color: "#e2e2e2"},
+		{Name: "In Progress", Type: "started", Color: "#f2c94c"}, {Name: "Done", Type: "completed", Color: "#5e6ad2"},
+		{Name: "Canceled", Type: "canceled", Color: "#95a2b3"}, {Name: "Duplicate", Type: "duplicate", Color: "#95a2b3"}} {
+		st.ID, st.Position = fmt.Sprintf("state-%d", i), float64(i)
+		d.States = append(d.States, st)
+	}
+	return d
 }
 
 var opPattern = regexp.MustCompile(`^\s*(?:query|mutation)\s+(\w+)`)
@@ -327,11 +385,10 @@ var handlers = map[string]func(d *Data, vars map[string]any) (any, error){
 			return nil, fmt.Errorf("no team %v", vars["team"])
 		}
 		filter, _ := vars["filter"].(map[string]any)
-		groups := texts(vars["groups"])
 		var found []any
 		for _, is := range d.Issues {
 			if !is.Archived && d.matches(is, filter) {
-				found = append(found, d.node(is, groups))
+				found = append(found, d.node(is, vars["labels"]))
 			}
 		}
 		page := page(found, vars["after"], 50)
@@ -350,7 +407,7 @@ var handlers = map[string]func(d *Data, vars map[string]any) (any, error){
 			}
 			comments = append(comments, map[string]any{"id": c.ID, "body": c.Body, "createdAt": c.At, "user": map[string]any{"name": author}, "botActor": nil, "parent": nil})
 		}
-		n := d.node(is, texts(vars["groups"]))
+		n := d.node(is, vars["labels"])
 		n["title"], n["description"], n["url"] = is.Title, is.Body, "https://linear.app/acme/issue/"+is.Key
 		n["team"] = map[string]any{"id": d.Team.ID}
 		n["comments"] = page(comments, vars["after"], 50)
@@ -367,7 +424,7 @@ var handlers = map[string]func(d *Data, vars map[string]any) (any, error){
 			if is.Archived || slices.Contains(closed, d.stateType(is.State)) || project != nil && project != is.Project {
 				continue
 			}
-			n := d.node(is, texts(vars["groups"]))
+			n := d.node(is, vars["labels"])
 			n["title"] = is.Title
 			found = append(found, n)
 		}
@@ -378,7 +435,7 @@ var handlers = map[string]func(d *Data, vars map[string]any) (any, error){
 		if err != nil {
 			return nil, err
 		}
-		return map[string]any{"issue": map[string]any{"state": map[string]any{"id": is.State}, "labels": d.labelIDs(is, texts(vars["groups"]))}}, nil
+		return map[string]any{"issue": map[string]any{"state": map[string]any{"id": is.State}, "labels": d.labelIDs(is, vars["labels"])}}, nil
 	},
 	"Move": func(d *Data, vars map[string]any) (any, error) {
 		is, err := d.issueOf(vars)
@@ -402,7 +459,7 @@ var handlers = map[string]func(d *Data, vars map[string]any) (any, error){
 			return slices.Contains(remove, l) || slices.Contains(add, l)
 		}), add...)
 		return map[string]any{"issueUpdate": map[string]any{"success": true,
-			"issue": map[string]any{"labels": d.labelIDs(is, texts(vars["groups"]))}}}, nil
+			"issue": map[string]any{"labels": d.labelIDs(is, vars["labels"])}}}, nil
 	},
 	"UpdateComment": func(d *Data, vars map[string]any) (any, error) {
 		for _, c := range d.Comments {
@@ -445,17 +502,44 @@ func (d *Data) issueOf(vars map[string]any) (*Issue, error) {
 	return nil, fmt.Errorf("no issue: Issue %s", key)
 }
 
-// labelIDs are the labels of an issue in the groups, as a connection.
-func (d *Data) labelIDs(is *Issue, groups []string) map[string]any {
-	nodes := []any{}
+// labelsOf are the labels of an issue that match a filter.
+func (d *Data) labelsOf(is *Issue, filter any) []Label {
+	var out []Label
 	for _, id := range is.Labels {
 		for _, l := range d.Labels {
-			if l.ID == id && slices.Contains(groups, l.Group) {
-				nodes = append(nodes, map[string]any{"id": id})
+			if l.ID == id && d.matchesLabel(l, filter) {
+				out = append(out, l)
 			}
 		}
 	}
+	return out
+}
+
+// labelIDs are the labels of an issue that match a filter, as a connection.
+func (d *Data) labelIDs(is *Issue, filter any) map[string]any {
+	nodes := []any{}
+	for _, l := range d.labelsOf(is, filter) {
+		nodes = append(nodes, map[string]any{"id": l.ID})
+	}
 	return map[string]any{"nodes": nodes}
+}
+
+// matchesLabel reports whether a label matches a filter of the shapes that
+// package linear writes.
+func (d *Data) matchesLabel(l Label, filter any) bool {
+	if either, ok := at(filter, "or").([]any); ok {
+		return slices.ContainsFunc(either, func(f any) bool { return d.matchesLabel(l, f) })
+	}
+	if ids, ok := at(filter, "id", "in").([]any); ok {
+		return slices.Contains(ids, any(l.ID))
+	}
+	if ids, ok := at(filter, "parent", "id", "in").([]any); ok {
+		return slices.Contains(ids, any(l.Group))
+	}
+	if null, ok := at(filter, "team", "null").(bool); ok {
+		return l.Workspace == null
+	}
+	return !l.Workspace && at(filter, "team", "id", "eq") == d.Team.ID
 }
 
 // matches reports whether an issue matches a filter of the shapes that
@@ -482,15 +566,12 @@ func (d *Data) matches(is *Issue, filter map[string]any) bool {
 	return false
 }
 
-// node is an issue as the query of issues reads it.
-func (d *Data) node(is *Issue, groups []string) map[string]any {
+// node is an issue as the query of issues reads it, with the labels that
+// match a filter.
+func (d *Data) node(is *Issue, filter any) map[string]any {
 	labels := []any{}
-	for _, id := range is.Labels {
-		for _, l := range d.Labels {
-			if l.ID == id && slices.Contains(groups, l.Group) {
-				labels = append(labels, map[string]any{"name": l.Name, "parent": map[string]any{"id": l.Group}})
-			}
-		}
+	for _, l := range d.labelsOf(is, filter) {
+		labels = append(labels, map[string]any{"id": l.ID, "name": l.Name, "parent": ref(l.Group)})
 	}
 	var project any
 	if is.Project != "" {

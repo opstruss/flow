@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -275,15 +276,108 @@ func (a *actor) name() string {
 	return a.Login
 }
 
-// Viewer is the login of the identity.
-func (c *Client) Viewer(ctx context.Context) (string, error) {
+// Viewer is the account of the identity.
+func (c *Client) Viewer(ctx context.Context) (forge.Account, error) {
 	var out struct {
 		Viewer struct {
 			Login string `json:"login"`
+			ID    int64  `json:"databaseId"`
 		} `json:"viewer"`
 	}
-	_, err := c.query(ctx, `query Viewer { viewer { login } }`, nil, "", &out)
-	return out.Viewer.Login, err
+	_, err := c.query(ctx, `query Viewer { viewer { login databaseId } }`, nil, "", &out)
+	return forge.Account{Login: out.Viewer.Login, ID: out.Viewer.ID}, err
+}
+
+// Email is the address that GitHub knows the commits of an account by, and
+// that reaches nobody.
+func Email(a forge.Account) string {
+	return fmt.Sprintf("%d+%s@users.noreply.github.com", a.ID, a.Login)
+}
+
+// Repository reads a repository, and whether it has a branch.
+func (c *Client) Repository(ctx context.Context, repo forge.Repo, branch string) (*forge.Repository, error) {
+	type ref struct {
+		Name string `json:"name"`
+	}
+	var out struct {
+		Repository struct {
+			Archived   bool   `json:"isArchived"`
+			Visibility string `json:"visibility"`
+			Default    *ref   `json:"defaultBranchRef"`
+			Branch     *ref   `json:"ref"`
+		} `json:"repository"`
+	}
+	if _, err := c.query(ctx, `query About($owner: String!, $name: String!, $branch: String!) {
+  repository(owner: $owner, name: $name) { isArchived visibility defaultBranchRef { name } ref(qualifiedName: $branch) { name } }
+}`, map[string]any{"owner": repo.Owner, "name": repo.Name, "branch": "refs/heads/" + branch}, "", &out); err != nil {
+		return nil, err
+	}
+	r := &forge.Repository{Visibility: strings.ToLower(out.Repository.Visibility), Archived: out.Repository.Archived, Branch: out.Repository.Branch != nil}
+	if out.Repository.Default != nil {
+		r.Default = out.Repository.Default.Name
+	}
+	return r, nil
+}
+
+// templateMost bounds a template, as GitHub bounds a pull request, in bytes.
+const templateMost = 65_536
+
+// PullTemplate is the template that an owner gives their repositories that
+// have none: that of their public repository .github, or "".
+func (c *Client) PullTemplate(ctx context.Context, owner string) (string, error) {
+	vars := map[string]any{"owner": owner, "name": ".github"}
+	for _, dir := range []string{".github", "", "docs"} {
+		var out struct {
+			Repository struct {
+				Visibility string `json:"visibility"`
+				Object     *struct {
+					Entries []struct {
+						Name string `json:"name"`
+						Type string `json:"type"`
+					} `json:"entries"`
+				} `json:"object"`
+			} `json:"repository"`
+		}
+		vars["at"] = "HEAD:" + dir
+		_, err := c.query(ctx, `query Folder($owner: String!, $name: String!, $at: String!) {
+  repository(owner: $owner, name: $name) { visibility object(expression: $at) { ... on Tree { entries { name type } } } }
+}`, vars, "", &out)
+		switch {
+		case errors.Is(err, forge.ErrRefused):
+			// There is none, or none to see.
+			return "", nil
+		case err != nil:
+			return "", err
+		case out.Repository.Visibility != "PUBLIC":
+			return "", nil
+		case out.Repository.Object == nil:
+			continue
+		}
+		for _, e := range out.Repository.Object.Entries {
+			if e.Type != "blob" || !forge.IsPullTemplate(e.Name) {
+				continue
+			}
+			var file struct {
+				Repository struct {
+					Object *struct {
+						Text      string `json:"text"`
+						Truncated bool   `json:"isTruncated"`
+					} `json:"object"`
+				} `json:"repository"`
+			}
+			vars["at"] = "HEAD:" + path.Join(dir, e.Name)
+			if _, err := c.query(ctx, `query File($owner: String!, $name: String!, $at: String!) {
+  repository(owner: $owner, name: $name) { object(expression: $at) { ... on Blob { text isTruncated } } }
+}`, vars, "", &file); err != nil {
+				return "", err
+			}
+			if o := file.Repository.Object; o != nil && !o.Truncated && len(o.Text) <= templateMost {
+				return o.Text, nil
+			}
+			return "", nil
+		}
+	}
+	return "", nil
 }
 
 // pullFields are the fields of a pull request, without its checks.

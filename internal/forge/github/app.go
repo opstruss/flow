@@ -26,25 +26,31 @@ type App struct {
 	now  func() time.Time
 }
 
+// Token is a token for GitHub.
+type Token struct {
+	Text string `json:"token"`
+	// Permissions are those of a token of an app, as contents: write. GitHub
+	// does not tell those of another one.
+	Permissions map[string]string `json:"permissions"`
+}
+
 // Token makes a token of an installation of the app, which GitHub takes for
 // an hour.
-func (a App) Token(ctx context.Context, installation int64) (string, error) {
+func (a App) Token(ctx context.Context, installation int64) (Token, error) {
 	jwt, err := a.jwt()
 	if err != nil {
-		return "", err
+		return Token{}, err
 	}
 	c := &Client{URL: a.URL, HTTP: a.HTTP, Token: jwt}
-	var out struct {
-		Token string `json:"token"`
-	}
+	var out Token
 	path := fmt.Sprintf("/app/installations/%d/access_tokens", installation)
 	if err := c.call(ctx, http.MethodPost, path, map[string]any{}, true, &out); err != nil {
-		return "", err
+		return Token{}, err
 	}
-	if out.Token == "" {
-		return "", errors.New("github: the answer holds no token of the installation")
+	if out.Text == "" {
+		return Token{}, errors.New("github: the answer holds no token of the installation")
 	}
-	return out.Token, nil
+	return out, nil
 }
 
 // jwt is what the app says of itself, signed with its key.

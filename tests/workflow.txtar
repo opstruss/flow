@@ -8,6 +8,7 @@
 chmod 0755 bin/opstruss
 chmod 0755 bin/stage-of
 chmod 0755 fakes/orca
+chmod 0755 fakes/specify
 chmod 0755 fakes/runner-wait
 chmod 0755 services/orca/agent
 env PATH=$WORK/bin:$WORK/fakes:$PATH
@@ -17,7 +18,6 @@ env ORCA=$WORK/services/orca
 
 mkdir catalog home
 exec cp -R $FLOW/opstruss.catalog.yaml $FLOW/components $FLOW/plugins catalog
-exec cp -R $FLOW/tests/fake-services/plugins catalog
 exec sed -i 's/^    run: .*, runner, wait\]$/    run: [runner-wait]/' catalog/plugins/runner/opstruss.plugin.yaml
 exec sh -c 'opstruss-flow init ws --team ENG --repo app=https://github.com/acme/app.git --listen 127.0.0.1:$(fake-services port) --dev catalog'
 cd ws
@@ -230,14 +230,6 @@ tasks:
 # Spec
 -- ws/specs/ENG-7/plan.md --
 # Plan
--- ws/.claude/skills/speckit-specify/SKILL.md --
-specify
--- ws/.claude/skills/speckit-plan/SKILL.md --
-plan
--- ws/.claude/skills/speckit-tasks/SKILL.md --
-tasks
--- ws/.claude/skills/speckit-implement/SKILL.md --
-implement
 -- bin/opstruss --
 #!/bin/sh
 PATH=${PATH#*:}
@@ -252,6 +244,9 @@ exec opstruss "$@"
 opstruss tick -d || exit
 while opstruss runs --limit 0 --json | grep -q '"status": "running"'; do sleep 0.1; done
 opstruss logs run-stage
+-- fakes/specify --
+#!/bin/sh
+exec fake-services specify "$@"
 -- fakes/orca --
 #!/bin/sh
 exec fake-services orca "$HOME/../services/orca" "$@"

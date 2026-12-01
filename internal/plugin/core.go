@@ -71,23 +71,35 @@ func (c *Call) tracker(cfg *config.Config, a tracker.Applied) (tracker.Tracker, 
 	case a.Team == "" || a.Labels[tracker.GroupFlow][core.FlowRun] == "":
 		return nil, errors.New("the outputs of the unit tracker name no team, or no label run; run opstruss up -d")
 	}
-	credentials, err := c.credentials()
+	client, err := c.linear(cfg, cfg.Tracker.Identity)
 	if err != nil {
 		return nil, err
 	}
-	t := &linear.Tracker{Client: linear.Client{URL: linearURL}, Key: cfg.Tracker.Team, Project: cfg.Tracker.Project, Applied: a}
+	return &linear.Tracker{Client: client, Key: cfg.Tracker.Team, Project: cfg.Tracker.Project, Applied: a}, nil
+}
+
+// linear is the API of Linear, as an identity, or with the API key in the
+// secret linear for "".
+func (c *Call) linear(cfg *config.Config, identity string) (linear.Client, error) {
+	credentials, err := c.credentials()
+	if err != nil {
+		return linear.Client{}, err
+	}
 	secret := "linear"
-	if name := cfg.Tracker.Identity; name != "" {
-		id := cfg.Identities[name]
-		if id.Kind == "linear-app" {
-			return nil, fmt.Errorf("tracker.identity %s is of kind linear-app, which this version does not use yet", name)
+	if identity != "" {
+		id := cfg.Identities[identity]
+		switch {
+		case id == nil:
+			return linear.Client{}, fmt.Errorf("no identity %q", identity)
+		case id.Kind == "linear-app":
+			return linear.Client{}, fmt.Errorf("the identity %s is of kind linear-app, which this version does not use yet", identity)
 		}
 		secret = id.Secret
 	}
-	if t.Client.Key = credentials[secret]; t.Client.Key == "" {
-		return nil, fmt.Errorf("no secret %s in credentials of the unit flow in opstruss.yaml, which holds the API key of the tracker", secret)
+	if credentials[secret] == "" {
+		return linear.Client{}, fmt.Errorf("no secret %s in credentials of the unit flow in opstruss.yaml, which holds the API key of the tracker", secret)
 	}
-	return t, nil
+	return linear.Client{URL: linearURL, Key: credentials[secret]}, nil
 }
 
 // credentials are the values of the secrets that the file names.
@@ -158,7 +170,9 @@ func coreDispatch(c *Call) error {
 	}
 	input.Stale, input.Logins = a.stale(cfg), map[string]string{}
 	for name, id := range a.Identities {
-		input.Logins[name] = id.Login
+		if is := cfg.Identities[name]; is != nil && is.Forge() {
+			input.Logins[name] = id.Login
+		}
 	}
 	acts := core.Plan(input)
 	for _, a := range acts {

@@ -14,13 +14,13 @@ stdout '^opstruss-flow.yaml: valid$'
 exec opstruss validate
 stdout '^valid$'
 
-# Each unit of the component reaches opstruss-flow, which reads the
-# config; the units are not built yet.
+# Each unit of the component reaches opstruss-flow, which reads the config,
+# and finds no service here.
 env LINEAR_API_KEY=lin_test GH_AUTHOR_TOKEN=ghp_author GH_REVIEWER_TOKEN=ghp_reviewer FLOW_HOOK_SECRET=hook-secret
 ! exec opstruss plan
-stdout '^default/flow/tracker \| tracker.plan is not built in opstruss-flow'
-stdout '^default/flow/repo\[app\] \| repo.plan is not built'
-stdout '^default/flow/identity\[reviewer\] \| identity.plan is not built'
+stdout '^default/flow/tracker \| linear: .*api.linear.app'
+stdout '^default/flow/repo\[app\] \| acme/app, as the identity author: github: .*api.github.com'
+stdout '^default/flow/identity\[reviewer\] \| the identity reviewer, whose credential is the secret gh_reviewer: github: '
 
 # A second init keeps every file.
 cd $WORK

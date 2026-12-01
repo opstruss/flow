@@ -1,0 +1,167 @@
+# The setup units of a workspace in OpsTruss, against the fake services: what
+# plan shows and up makes of a team as Linear makes one, what people change
+# there, what the file changes, what cannot be, and a state that is lost.
+
+[!linux] skip
+
+chmod 0755 bin/opstruss
+chmod 0755 fakes/specify
+env PATH=$WORK/bin:$WORK/fakes:$PATH
+env HOME=$WORK/home
+env LINEAR_API_KEY=lin_api_fake GH_AUTHOR_TOKEN=ghp_author GH_REVIEWER_TOKEN=ghp_reviewer FLOW_HOOK_SECRET=hook-secret-value
+env WORK_DIR=$WORK/home/.local/state/opstruss-flow/ws
+
+mkdir catalog services
+exec cp -R $FLOW/opstruss.catalog.yaml $FLOW/components $FLOW/plugins catalog
+exec sh -c 'opstruss-flow init ws --team ENG --repo app=https://github.com/acme/app.git --listen 127.0.0.1:$(fake-services port) --dev catalog'
+exec fake-services init services ws/opstruss-flow.yaml
+exec fake-services team services label=Bug label=Feature
+exec fake-services serve services &services&
+exec sh -c 'until [ -s services/proxy ]; do sleep 0.05; done'
+
+# The script runs the ticks, and the run of a stage does nothing of it.
+cd ws
+exec sed -i -e 's/every: 30s/every: 1h/' -e '/^      - id: stage$/,$c\      - run: [echo, "a stage"]' opstruss.yaml
+exec opstruss validate
+
+# plan shows what up makes, and changes nothing. Without up, dispatch does
+# nothing.
+exec opstruss plan
+stdout 'flow/tracker \| the team has states that the file does not name, which stay as they are: Backlog, Duplicate$'
+stdout 'flow/tracker \| the type bug is the label Bug of the workspace, which is not in the group type: an issue can have it next to another type$'
+stdout 'flow/tracker: will run: new; plan: create state Inbox, create state Planning, .*create label group flow, create label flow:run, .*create label profile:deep$'
+stdout 'flow/repo\[app\]: will run: new; plan: create clone of acme/app$'
+stdout 'flow/identity\[author\]: will run: new$'
+stdout 'flow/skill: will run: new; plan: create spec-kit for claude$'
+exec fake-services team ../services
+! stdout 'Inbox|flow:run'
+! exists .specify $WORK_DIR/repos/app
+! exec opstruss tick
+stdout 'opstruss up has not set the tracker up yet; run opstruss up -d'
+
+exec fake-services guard . &guard&
+exec opstruss up -d --yes
+exec fake-services team ../services
+cmp stdout ../want/team
+exists .specify/integration.json .claude/skills/speckit-plan/SKILL.md $WORK_DIR/repos/app/HEAD
+! exists .agents
+exec opstruss state pull flow/identity[author]
+stdout '"login": "author"'
+stdout '"email": "1\+author@users.noreply.github.com"'
+exec opstruss state pull flow/repo[app]
+stdout '"default_branch": "main"'
+stdout '"visibility": "private"'
+exec opstruss state pull flow/skill
+stdout '"version": "1.4.5"'
+exec opstruss plan
+stdout -count=5 ': unchanged$'
+
+# An issue has the type of its label, also of the workspace, and only one.
+exec fake-services issue ../services ENG-1 +flow:run +Bug
+exec opstruss tick -d
+stdout 'ENG-1: claim plan'
+exec sh -c 'while opstruss runs --limit 0 --json | grep -q running; do sleep 0.1; done'
+exec fake-services issue ../services ENG-2 +flow:run +Bug +type:chore
+exec opstruss tick -d
+stdout 'ENG-2: stop plan: the issue has the types bug and chore, and takes one$'
+exec fake-services show ../services ENG-2
+stdout '^labels Bug flow:stopped type:chore$'
+exec fake-services issue ../services ENG-1 state=canceled
+
+# What people change is shown, and changed back.
+exec fake-services team ../services name:planning=Thinking place:merging=0.5 gone:ready_merge
+exec opstruss plan
+stdout 'flow/tracker: will run: plan: update state Thinking: name Planning, create state Ready Merge, update state Merging: order$'
+stdout -count=4 ': unchanged$'
+exec opstruss up -d --yes
+exec fake-services team ../services
+cmp stdout ../want/team
+
+# What the file changes holds dispatch until up, which changes it in place.
+exec sed -i -e 's/name: Merge Approval,  /name: Waits for Merge, /' -e 's/^  docs: .*/  docs: {prefix: docs}\n  spike: {prefix: spike}/' opstruss-flow.yaml
+! exec opstruss tick -d
+stdout 'opstruss-flow.yaml changed since opstruss up applied it \(tracker, flow.label, states, types, profiles\); run opstruss up -d'
+exec opstruss plan
+stdout 'flow/tracker: will run: definition changed: .*; plan: update state Merge Approval: name Waits for Merge, create label type:spike$'
+exec opstruss up -d --yes
+exec opstruss tick -d
+exec fake-services team ../services
+stdout '^state Waits for Merge, started$'
+stdout '^label type:spike$'
+! stdout 'Merge Approval'
+
+# A change of the file that no unit applies holds nothing.
+exec sed -i 's/active_issues: 3 /active_issues: 4 /' opstruss-flow.yaml
+exec opstruss tick -d
+! stdout 'changed since'
+
+# What cannot be set up says why.
+cp opstruss-flow.yaml before.yaml
+exec sed -i 's/name: Backlog/&/; s/name: Planning,          type: started/name: Backlog,           type: started/' opstruss-flow.yaml
+! exec opstruss plan
+stdout 'flow/tracker \| the state Planning is to be named Backlog, as another state of the team is, which the file does not name: rename that one$|flow/tracker \| the team ENG cannot be set up as opstruss-flow.yaml says: the state Planning is to be named Backlog'
+cp before.yaml opstruss-flow.yaml
+exec fake-services repo ../services acme/app members=reviewer,ann
+! exec opstruss plan
+stdout 'flow/identity\[author\] \| the identity author, the author and merger of the file, is the account author, which lacks access: acme/app: github: NOT_FOUND'
+stdout 'flow/repo\[app\] \| acme/app, as the identity author: github: NOT_FOUND'
+exec fake-services repo ../services acme/app members=author,reviewer,ann
+env GH_REVIEWER_TOKEN=ghp_gone
+! exec opstruss plan
+stdout 'flow/identity\[reviewer\] \| the identity reviewer, whose credential is the secret gh_reviewer: github: HTTP 401: Bad credentials'
+env GH_REVIEWER_TOKEN=ghp_reviewer
+
+# Without the state of OpsTruss, what is there is taken over.
+exec fake-services team ../services
+cp stdout ../team
+exec opstruss stop
+exec rm -r .opstruss
+exec opstruss plan
+stdout 'flow/tracker: will run: new$'
+stdout 'flow/repo\[app\]: will run: new$'
+stdout 'flow/skill: will run: new$'
+exec opstruss up -d --yes
+exec fake-services team ../services
+cmp stdout ../team
+exec opstruss tick -d
+
+kill -INT guard
+wait guard
+stdout 'stopped the daemon'
+
+-- bin/opstruss --
+#!/bin/sh
+PATH=${PATH#*:}
+HTTPS_PROXY=$(cat "$WORK/services/proxy") || exit
+https_proxy=$HTTPS_PROXY
+SSL_CERT_FILE=$WORK/services/ca.pem
+export PATH HTTPS_PROXY https_proxy SSL_CERT_FILE
+exec opstruss "$@"
+-- fakes/specify --
+#!/bin/sh
+exec fake-services specify "$@"
+-- want/team --
+state Backlog, backlog
+state Todo, unstarted
+state Inbox, unstarted
+state Planning, started
+state Plan Review, started
+state Ready to Dev, started
+state In Progress, started
+state Ready Review, started
+state In Review, started
+state Changes Requested, started
+state Merge Approval, started
+state Ready Merge, started
+state Merging, started
+state Done, completed
+state Canceled, canceled
+state Duplicate, duplicate
+label flow:run
+label flow:stopped
+label of the workspace, Bug
+label of the workspace, Feature
+label profile:deep
+label type:chore
+label type:docs
+label type:refactor

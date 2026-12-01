@@ -46,11 +46,12 @@ type Applied struct {
 	Team string `json:"team"`
 	// States maps the key of each state in states to its id.
 	States map[string]string `json:"states"`
-	// Groups maps flow, type, and profile to the id of the label group.
+	// Groups maps flow, type, and profile to the id of the label group, when
+	// there is one.
 	Groups map[string]string `json:"groups"`
-	// Labels maps flow, type, and profile to the ids of the labels of the
-	// group, by their names in the file: run and stopped, and the names of
-	// types and profiles.
+	// Labels maps flow, type, and profile to the ids of labels, by their
+	// names in the file: run and stopped, which are in their group, and the
+	// names of types and profiles, which may be elsewhere.
 	Labels map[string]map[string]string `json:"labels"`
 	// Teams are the keys of every team of the tracker.
 	Teams []string `json:"teams"`

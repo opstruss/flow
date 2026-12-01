@@ -17,6 +17,7 @@ import (
 // service up calls one that is not there.
 func TestMain(m *testing.M) {
 	linearURL = "http://127.0.0.1:9/graphql"
+	githubURL = "http://127.0.0.1:9"
 	os.Exit(m.Run())
 }
 
@@ -82,14 +83,6 @@ func TestConfigError(t *testing.T) {
 	inputs(t, map[string]any{"config": map[string]any{"version": 1, "tracker": map[string]any{"kind": "linear", "team": "ENG", "x": 1}}})
 	code, out := call("--catalog", version.Version, "tracker", "plan")
 	if code != 1 || !strings.Contains(out, `opstruss-flow.yaml: tracker.x: unknown key "x"`) {
-		t.Errorf("%d %q", code, out)
-	}
-}
-
-func TestNotBuilt(t *testing.T) {
-	inputs(t, nil)
-	code, out := call("--catalog", version.Version, "tracker", "up")
-	if code != 1 || !strings.Contains(out, "tracker.up is not built in opstruss-flow") {
 		t.Errorf("%d %q", code, out)
 	}
 }

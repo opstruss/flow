@@ -590,15 +590,16 @@ func (c *Call) forgeDocs(ctx context.Context, t stageTask, role *config.Role, do
 
 // templates are those of a repository, for an issue of the type.
 func (c *Call) templates(ctx context.Context, t stageTask, name, typ string) (workspace.RepoTemplates, error) {
-	var branches map[string]string
-	if err := c.input("branches", &branches); err != nil {
+	var branches, owners map[string]string
+	if err := c.inputs(map[string]any{"branches": &branches, "templates": &owners}); err != nil {
 		return workspace.RepoTemplates{}, err
 	}
 	branch := cmp.Or(branches[name], t.cfg.Repos[name].Base)
 	if branch == "" {
 		return workspace.RepoTemplates{}, nil
 	}
-	return t.dirs.Templates(ctx, t.cfg, name, branch, typ, core.Prefix(t.cfg, typ))
+	tm, _, err := t.dirs.Templates(ctx, t.cfg, name, branch, owners[name], typ, core.Prefix(t.cfg, typ))
+	return tm, err
 }
 
 // pullDocs reads what the forge knows of an issue, for the documents of a
@@ -621,8 +622,9 @@ func (c *Call) pullDocs(ctx context.Context, t stageTask, role *config.Role) (wo
 		return docs, err
 	}
 	for _, name := range slices.Sorted(maps.Keys(accounts)) {
-		if login := accounts[name].Login; login != "" {
-			docs.Logins = append(docs.Logins, login)
+		// An account of the tracker has nothing to do with one of the forge.
+		if id := t.cfg.Identities[name]; id != nil && id.Forge() && accounts[name].Login != "" {
+			docs.Logins = append(docs.Logins, accounts[name].Login)
 		}
 	}
 	docs.Author = accounts[t.author()].Login

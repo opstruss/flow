@@ -25,6 +25,7 @@ outputs:
   path: {type: string, description: 'The clone'}
   default_branch: {type: string, description: 'The default branch'}
   visibility: {type: string, description: 'public, private, or internal'}
+  pull_template: {type: string, description: 'The template of pull requests that the owner gives the repositories that have none, or nothing'}
 tasks:
   plan:
     run: [opstruss-flow, plugin, --catalog, 0.0.1-dev, repo, plan]

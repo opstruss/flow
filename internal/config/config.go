@@ -221,6 +221,10 @@ type Identity struct {
 	Git            *GitUser `json:"git"`
 }
 
+// Forge reports whether the identity is an account of the forge, and not of
+// the tracker.
+func (i *Identity) Forge() bool { return i.Kind == "github" || i.Kind == "github-app" }
+
 // GitUser is the author of commits.
 type GitUser struct {
 	Name  string `json:"name"`

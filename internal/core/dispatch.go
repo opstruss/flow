@@ -34,6 +34,8 @@ type Issue struct {
 	BlockedBy []string `json:"blocked_by"`
 	Type      string   `json:"type"`
 	Profile   string   `json:"profile"`
+	// Unclear says that it has several types, or profiles, or is "".
+	Unclear string `json:"unclear"`
 	// Priority is 1 for urgent to 4 for low, and 0 for none.
 	Priority int `json:"priority"`
 }
@@ -393,6 +395,9 @@ func (c *configView) prepare(a Action, is Issue, in Input) Action {
 	typ := is.Type
 	if typ == "" {
 		typ = c.Defaults.Type
+	}
+	if is.Unclear != "" {
+		return Action{Kind: Stop, Issue: a.Issue, Stage: a.Stage, Reason: is.Unclear}
 	}
 	if is.Type != "" && c.Types[is.Type] == nil {
 		return Action{Kind: Stop, Issue: a.Issue, Stage: a.Stage, Reason: fmt.Sprintf("the label type:%s names no type of opstruss-flow.yaml", is.Type)}

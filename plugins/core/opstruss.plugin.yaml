@@ -96,6 +96,7 @@ tasks:
       rejected: {type: string, default: '', description: 'Why the stage rejects its issue without an agent, or nothing'}
       identities: {type: object, default: {}, description: 'The outputs of the unit identity, by the name of the identity'}
       branches: {type: object, default: {}, description: 'The default branch of each repository'}
+      templates: {type: object, default: {}, description: 'The template of pull requests that the owner of each repository gives it'}
       config: {type: object, required: true, description: 'opstruss-flow.yaml, as fromYAML reads it'}
       root: {type: string, required: true, description: 'The directory of the workspace'}
       credentials: {type: object, sensitive: true, default: {}, description: 'The value of each secret that opstruss-flow.yaml names'}

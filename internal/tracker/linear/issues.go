@@ -29,7 +29,7 @@ var _ tracker.Tracker = (*Tracker)(nil)
 // is a point, a field a tenth, and a connection multiplies what it holds
 // by first. So each page is small, and the few issues with more relations
 // than a page read the rest on their own.
-const issuesQuery = `query Issues($team: String!, $filter: IssueFilter!, $groups: [ID!]!, $after: String) {
+const issuesQuery = `query Issues($team: String!, $filter: IssueFilter!, $labels: IssueLabelFilter!, $after: String) {
   team(id: $team) {
     key
     issues(first: 50, after: $after, filter: $filter) {
@@ -37,7 +37,7 @@ const issuesQuery = `query Issues($team: String!, $filter: IssueFilter!, $groups
         identifier priority
         project { name }
         state { id type }
-        labels(first: 5, filter: {parent: {id: {in: $groups}}}) { nodes { name parent { id } } }
+        labels(first: 10, filter: $labels) { nodes { id name parent { id } } }
         inverseRelations(first: 10) {
           nodes { type issue { identifier state { type } } }
           pageInfo { hasNextPage endCursor }
@@ -122,9 +122,8 @@ func (t *Tracker) filter(keys []string) map[string]any {
 // the keys given; see tracker.Tracker. A team that the credential does not
 // see is an error rather than a team without issues.
 func (t *Tracker) Issues(ctx context.Context, keys []string) ([]core.Issue, error) {
-	groups, _ := t.groups()
 	var out []core.Issue
-	vars := map[string]any{"team": t.Applied.Team, "filter": t.filter(keys), "groups": groups, "after": nil}
+	vars := map[string]any{"team": t.Applied.Team, "filter": t.filter(keys), "labels": t.labelFilter(groups...), "after": nil}
 	for {
 		var data struct {
 			Team struct {

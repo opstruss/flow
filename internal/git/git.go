@@ -138,6 +138,28 @@ func (g Git) Fetch(ctx context.Context, url string) error {
 	return err
 }
 
+// Top is the folder of the repository that a folder is in: of its files, or
+// its own for one without files.
+func (g Git) Top(ctx context.Context) (string, error) {
+	bare, err := g.line(ctx, "rev-parse", "--is-bare-repository")
+	if err != nil {
+		return "", err
+	}
+	if bare == "true" {
+		return g.line(ctx, "rev-parse", "--absolute-git-dir")
+	}
+	return g.line(ctx, "rev-parse", "--show-toplevel")
+}
+
+// Origin is the address that the repository has for origin, or "".
+func (g Git) Origin(ctx context.Context) (string, error) {
+	url, err := g.line(ctx, "config", "--get", "remote.origin.url")
+	if exitedWith(err, 1) {
+		return "", nil
+	}
+	return url, err
+}
+
 // Worktree makes the worktree of an issue at path, in the clone g, at the
 // newest commit of base, or brings one that holds no work yet there. It
 // gives false for one that holds work, which stays as it is.

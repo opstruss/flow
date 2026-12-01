@@ -4,20 +4,22 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/opstruss/flow/internal/core"
 	"github.com/opstruss/flow/internal/tracker"
 )
 
-const issueQuery = `query Issue($issue: String!, $groups: [ID!]!, $after: String) {
+const issueQuery = `query Issue($issue: String!, $labels: IssueLabelFilter!, $after: String) {
   issue(id: $issue) {
     identifier title description url priority
     team { id }
     project { name }
     state { id type }
-    labels(first: 5, filter: {parent: {id: {in: $groups}}}) { nodes { name parent { id } } }
+    labels(first: 10, filter: $labels) { nodes { id name parent { id } } }
     comments(first: 50, after: $after) {
       nodes { id body createdAt user { name } botActor { name } parent { id } }
       pageInfo { hasNextPage endCursor }
@@ -25,13 +27,13 @@ const issueQuery = `query Issue($issue: String!, $groups: [ID!]!, $after: String
   }
 }`
 
-const boardQuery = `query Board($team: String!, $filter: IssueFilter!, $groups: [ID!]!, $after: String) {
+const boardQuery = `query Board($team: String!, $filter: IssueFilter!, $labels: IssueLabelFilter!, $after: String) {
   team(id: $team) {
     issues(first: 50, after: $after, filter: $filter) {
       nodes {
         identifier title
         state { id }
-        labels(first: 2, filter: {parent: {id: {in: $groups}}}) { nodes { name parent { id } } }
+        labels(first: 2, filter: $labels) { nodes { id name parent { id } } }
         inverseRelations(first: 10) { nodes { type issue { identifier state { type } } } }
       }
       pageInfo { hasNextPage endCursor }
@@ -44,6 +46,7 @@ const BoardMost = 200
 
 type groupLabels struct {
 	Nodes []struct {
+		ID     string `json:"id"`
 		Name   string `json:"name"`
 		Parent struct {
 			ID string `json:"id"`
@@ -51,34 +54,73 @@ type groupLabels struct {
 	} `json:"nodes"`
 }
 
-// groups are the ids of the label groups, and what each one is.
-func (t *Tracker) groups() (ids []string, names map[string]string) {
-	ids, names = []string{}, map[string]string{}
-	for _, g := range []string{tracker.GroupFlow, tracker.GroupType, tracker.GroupProfile} {
+// groups are the groups of labels that the flow reads.
+var groups = []string{tracker.GroupFlow, tracker.GroupType, tracker.GroupProfile}
+
+// labelFilter is the filter of the labels of the groups: those that the file
+// names, wherever they are, and the others in their label groups.
+func (t *Tracker) labelFilter(groups ...string) map[string]any {
+	ids, parents := []string{}, []string{}
+	for _, g := range groups {
+		ids = append(ids, slices.Collect(maps.Values(t.Applied.Labels[g]))...)
 		if id := t.Applied.Groups[g]; id != "" {
-			ids = append(ids, id)
-			names[id] = g
+			parents = append(parents, id)
 		}
 	}
-	return ids, names
+	slices.Sort(ids)
+	return map[string]any{"or": []any{
+		map[string]any{"id": map[string]any{"in": ids}},
+		map[string]any{"parent": map[string]any{"id": map[string]any{"in": parents}}},
+	}}
 }
 
-// label sets what the labels of an issue say.
-func (t *Tracker) label(is *core.Issue, labels groupLabels) {
-	_, names := t.groups()
-	is.Flow = core.FlowOff
-	for _, l := range labels.Nodes {
-		switch names[l.Parent.ID] {
-		case tracker.GroupFlow:
-			if l.Name == core.FlowRun || l.Name == core.FlowStopped {
-				is.Flow = l.Name
+// named is the group of a label, and its name there: that of the file, or
+// that of a label in the label group that the file does not name.
+func (t *Tracker) named(id, name, parent string) (group, as string) {
+	for _, g := range groups {
+		for n, lid := range t.Applied.Labels[g] {
+			if lid == id {
+				return g, n
 			}
-		case tracker.GroupType:
-			is.Type = l.Name
-		case tracker.GroupProfile:
-			is.Profile = l.Name
 		}
 	}
+	for _, g := range groups {
+		if gid := t.Applied.Groups[g]; gid != "" && gid == parent {
+			return g, name
+		}
+	}
+	return "", ""
+}
+
+// label sets what the labels of an issue say. Linear takes one label of a
+// label group, but a type or a profile may be a label outside of it.
+func (t *Tracker) label(is *core.Issue, labels groupLabels) {
+	is.Flow = core.FlowOff
+	has := map[string][]string{}
+	for _, l := range labels.Nodes {
+		group, name := t.named(l.ID, l.Name, l.Parent.ID)
+		has[group] = append(has[group], name)
+	}
+	for _, name := range has[tracker.GroupFlow] {
+		if name == core.FlowRun || name == core.FlowStopped {
+			is.Flow = name
+		}
+	}
+	is.Type = one(is, "types", has[tracker.GroupType])
+	is.Profile = one(is, "profiles", has[tracker.GroupProfile])
+}
+
+// one is the one name that an issue has, or the first of several, which are
+// not clear.
+func one(is *core.Issue, what string, names []string) string {
+	if len(names) == 0 {
+		return ""
+	}
+	slices.Sort(names)
+	if len(names) > 1 && is.Unclear == "" {
+		is.Unclear = fmt.Sprintf("the issue has the %s %s, and takes one", what, strings.Join(names, " and "))
+	}
+	return names[0]
 }
 
 // stateKey is the key in states of the state with the id, or "".
@@ -94,7 +136,6 @@ func (t *Tracker) stateKey(id string) string {
 // Read reads an issue whole; see tracker.Tracker.
 func (t *Tracker) Read(ctx context.Context, issue string) (core.Full, error) {
 	var full core.Full
-	groups, _ := t.groups()
 	var after any
 	for {
 		var data struct {
@@ -134,7 +175,7 @@ func (t *Tracker) Read(ctx context.Context, issue string) (core.Full, error) {
 				} `json:"comments"`
 			} `json:"issue"`
 		}
-		if err := t.Do(ctx, issueQuery, map[string]any{"issue": issue, "groups": groups, "after": after}, &data); err != nil {
+		if err := t.Do(ctx, issueQuery, map[string]any{"issue": issue, "labels": t.labelFilter(groups...), "after": after}, &data); err != nil {
 			return full, err
 		}
 		n := data.Issue
@@ -181,7 +222,7 @@ func (t *Tracker) Board(ctx context.Context) ([]core.BoardIssue, error) {
 				} `json:"issues"`
 			} `json:"team"`
 		}
-		vars := map[string]any{"team": t.Applied.Team, "filter": filter, "groups": []string{t.Applied.Groups[tracker.GroupFlow]}, "after": after}
+		vars := map[string]any{"team": t.Applied.Team, "filter": filter, "labels": t.labelFilter(tracker.GroupFlow), "after": after}
 		if err := t.Do(ctx, boardQuery, vars, &data); err != nil {
 			return nil, err
 		}

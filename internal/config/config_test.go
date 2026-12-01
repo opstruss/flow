@@ -64,6 +64,12 @@ func TestFull(t *testing.T) {
 			t.Errorf("IdentityFor(%q) = %q, want %q", f, got, want)
 		}
 	}
+	c.Profiles["deep"]["review"] = &Settings{Reviewer: "first"}
+	for id, want := range map[string]string{"coder-bot": "author", "second": "reviewer", "first": "reviewer merger", "none": ""} {
+		if got := strings.Join(c.Acts(id), " "); got != want {
+			t.Errorf("Acts(%q) = %q, want %q", id, got, want)
+		}
+	}
 }
 
 // TestJSON reads the file as the component gets it from OpsTruss.
@@ -193,6 +199,11 @@ func TestErrors(t *testing.T) {
 		{"gate workflow", func(m map[string]any) {
 			obj(m, "stages", 2)["gate"] = map[string]any{"role": "planner", "workflow": "dispatch"}
 		}, "/stages/2/gate/workflow", "a task of the component"},
+		{"a type and a profile of one name", func(m map[string]any) { obj(m, "profiles")["docs"] = map[string]any{} }, "/profiles/docs", `"docs" is a type too`},
+		{"a type with the name of a label", func(m map[string]any) { obj(m, "types")["run"] = map[string]any{"prefix": "run"} }, "/types/run", `"run" is a label of the group flow too`},
+		{"a profile with the name of a group", func(m map[string]any) { obj(m, "profiles")["type"] = map[string]any{} }, "/profiles/type", `"type" is the label group of issue types too`},
+		{"the group flow with the name of a type", func(m map[string]any) { obj(m, "flow")["label"] = "bug" }, "/types/bug", `"bug" is the label group of the flow too`},
+		{"the group flow with the name of its label", func(m map[string]any) { obj(m, "flow")["label"] = "stopped" }, "/flow/label", `"stopped" is a label of the group stopped too`},
 		{"agent kind", func(m map[string]any) { obj(m, "agents", "codex")["kind"] = "gemini" }, "/agents/codex/kind", "knows claude and codex"},
 		{"agent model", func(m map[string]any) { obj(m, "agents", "codex")["model"] = "o3" }, "/agents/codex/model", `"o3" is not in models`},
 		{"agent env name", func(m map[string]any) { obj(m, "agents", "claude")["env"] = map[string]any{"A-B": "x"} }, "/agents/claude/env/A-B", "not a name of a variable"},

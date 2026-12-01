@@ -10,6 +10,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"path/filepath"
 	"slices"
@@ -24,7 +25,9 @@ import (
 type Data struct {
 	// Logins are the accounts of the tokens that the fake takes.
 	Logins map[string]string `json:"logins"`
-	Repos  []*Repo           `json:"repos"`
+	// Apps are the installations of apps, by their numbers.
+	Apps  map[string]Installation `json:"apps,omitempty"`
+	Repos []*Repo                 `json:"repos"`
 	// Failures are the answers in place of the next ones, one each.
 	Failures []Failure `json:"failures,omitempty"`
 	// Last numbers what is made.
@@ -33,11 +36,18 @@ type Data struct {
 	Calls []string `json:"calls"`
 }
 
-// Repo is a repository.
+// Installation is an installation of an app: a token, and what it may do.
+type Installation struct {
+	Token       string            `json:"token"`
+	Permissions map[string]string `json:"permissions"`
+}
+
+// Repo is a repository. One that is private is there for its members alone.
 type Repo struct {
-	Owner  string `json:"owner"`
-	Name   string `json:"name"`
-	Public bool   `json:"public"`
+	Owner    string `json:"owner"`
+	Name     string `json:"name"`
+	Public   bool   `json:"public"`
+	Archived bool   `json:"archived"`
 	// Members are the accounts that belong to it.
 	Members []string `json:"members"`
 	// Strict asks for branches that hold all of their base, Approvals for as
@@ -187,6 +197,16 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if s.fail(w, "") {
 		return
 	}
+	if id, ok := strings.CutPrefix(r.URL.Path, "/app/installations/"); ok {
+		app, ok := s.data.Apps[strings.TrimSuffix(id, "/access_tokens")]
+		if !ok {
+			http.Error(w, `{"message": "Not Found"}`, http.StatusNotFound)
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+		_ = json.MarshalWrite(w, app)
+		return
+	}
 	login := s.data.Logins[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")]
 	if login == "" {
 		http.Error(w, `{"message": "Bad credentials"}`, http.StatusUnauthorized)
@@ -248,6 +268,7 @@ type vars struct {
 	Owner  string `json:"owner"`
 	Name   string `json:"name"`
 	Branch string `json:"branch"`
+	At     string `json:"at"`
 	Number int    `json:"number"`
 	After  string `json:"after"`
 	Input  struct {
@@ -283,15 +304,19 @@ func (s *Server) answer(ctx context.Context, login, name string, raw jsontext.Va
 	}
 	d := &s.data
 	if name == "Viewer" {
-		return object{"viewer": object{"__typename": "User", "login": login}}, nil
+		return object{"viewer": object{"__typename": "User", "login": login, "databaseId": d.accountID(login)}}, nil
 	}
-	if name == "Repository" || name == "Find" || name == "Pull" || name == "Talk" {
+	if slices.Contains([]string{"Repository", "About", "Folder", "File", "Find", "Pull", "Talk"}, name) {
 		repo := d.Repo(v.Owner, v.Name)
-		if repo == nil {
+		if repo == nil || !repo.Public && !slices.Contains(repo.Members, login) {
 			return nil, &apiError{"NOT_FOUND", fmt.Sprintf("Could not resolve to a Repository with the name '%s/%s'.", v.Owner, v.Name)}
 		}
-		o := object{"__typename": "Repository", "id": "R_" + repo.Owner + "/" + repo.Name}
+		o := object{"__typename": "Repository", "id": "R_" + repo.Owner + "/" + repo.Name, "isArchived": repo.Archived, "visibility": repo.visibility()}
 		switch name {
+		case "About":
+			o["defaultBranchRef"], o["ref"] = s.branch(ctx, repo, "main"), s.branch(ctx, repo, strings.TrimPrefix(v.Branch, "refs/heads/"))
+		case "Folder", "File":
+			o["object"] = s.object(ctx, repo, v.At)
 		case "Find":
 			var nodes []any
 			for _, p := range slices.Backward(repo.Pulls) {
@@ -363,6 +388,55 @@ func (d *Data) find(id, thread string) (*Repo, *Pull, *Thread) {
 
 func (s *Server) git(repo *Repo) git.Git {
 	return git.Git{Dir: filepath.Join(s.Dir, "git", repo.Owner, repo.Name+".git")}
+}
+
+func (r *Repo) visibility() string {
+	if r.Public {
+		return "PUBLIC"
+	}
+	return "PRIVATE"
+}
+
+// accountID is the number of an account: its place among those that the fake
+// knows.
+func (d *Data) accountID(login string) int {
+	return 1 + slices.Index(slices.Compact(slices.Sorted(maps.Values(d.Logins))), login)
+}
+
+// branch is a branch of a repository, or null.
+func (s *Server) branch(ctx context.Context, repo *Repo, name string) any {
+	if s.commit(ctx, repo, name) == "" {
+		return nil
+	}
+	return object{"__typename": "Ref", "name": name}
+}
+
+// object is a folder or a file of a repository, by an expression as
+// HEAD:docs, or null.
+func (s *Server) object(ctx context.Context, repo *Repo, at string) any {
+	g := s.git(repo)
+	kind, err := g.Run(ctx, "cat-file", "-t", at)
+	if err != nil {
+		return nil
+	}
+	if strings.TrimSpace(kind) == "blob" {
+		text, err := g.Run(ctx, "cat-file", "blob", at)
+		if err != nil {
+			return nil
+		}
+		return object{"__typename": "Blob", "text": text, "isTruncated": len(text) > 512_000}
+	}
+	out, err := g.Run(ctx, "ls-tree", "-z", at)
+	if err != nil {
+		return nil
+	}
+	var entries []any
+	for _, l := range strings.Split(strings.TrimSuffix(out, "\x00"), "\x00") {
+		if what, name, ok := strings.Cut(l, "\t"); ok {
+			entries = append(entries, object{"__typename": "TreeEntry", "name": name, "type": strings.Fields(what)[1]})
+		}
+	}
+	return object{"__typename": "Tree", "entries": entries}
 }
 
 // commit is the commit of a branch, or "".
@@ -489,16 +563,12 @@ func (s *Server) pull(ctx context.Context, repo *Repo, p *Pull) (object, error) 
 			}
 		}
 	}
-	visibility := "PRIVATE"
-	if repo.Public {
-		visibility = "PUBLIC"
-	}
 	decision, _ := repo.decision(p)
 	o := object{"__typename": "PullRequest", "id": pullID(repo, p), "number": p.Number,
 		"url":   fmt.Sprintf("https://github.com/%s/%s/pull/%d", repo.Owner, repo.Name, p.Number),
 		"title": p.Title, "body": p.Body, "state": p.State, "isDraft": p.Draft, "isCrossRepository": p.Cross, "author": actor(p.Author),
 		"headRefOid": head, "baseRefName": p.Base, "mergeStateStatus": s.mergeable(ctx, repo, p, head), "reviewDecision": decision,
-		"repository": object{"__typename": "Repository", "visibility": visibility}}
+		"repository": object{"__typename": "Repository", "visibility": repo.visibility()}}
 	var rollup any
 	if checks := repo.checks(head); len(checks) > 0 {
 		var nodes []any

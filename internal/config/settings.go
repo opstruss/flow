@@ -92,6 +92,22 @@ func (c *Config) IdentityFor(f, profile string) string {
 	return get(c.Defaults.Settings[block])
 }
 
+// Acts are the acts that an identity does, without a profile or with one:
+// author, reviewer, and merger.
+func (c *Config) Acts(identity string) []string {
+	var acts []string
+	for _, f := range []string{"author", "reviewer", "merger"} {
+		does := c.IdentityFor(f, "") == identity
+		for prof := range c.Profiles {
+			does = does || c.IdentityFor(f, prof) == identity
+		}
+		if does {
+			acts = append(acts, f)
+		}
+	}
+	return acts
+}
+
 // MergeMethod is how a pull request of the repository is merged.
 func (r *Repo) MergeMethod() string {
 	if r.Merge == "" {

@@ -3,17 +3,19 @@
 // OpsTruss, and without an account:
 //
 //	fake-services port                          a free port of this machine
-//	fake-services init <dir> <config>           the data of the services, for the team of opstruss-flow.yaml
+//	fake-services init <dir> <config>           the data of the services, for the team of opstruss-flow.yaml, as Linear makes one
 //	fake-services serve <dir>                   the services, behind the proxy of <dir>/proxy
+//	fake-services team <dir> [edit]...          shows the team, or edits it: label=<name> of the workspace, name:<state>=<name>,
+//	                                            place:<state>=<position>, gone:<state>
 //	fake-services issue <dir> <key> [edit]...   adds an issue, or edits one: state=<key>, +<label>, -<label>, blocked=<key>,
 //	                                            title=<text>, body=<text>, comment=<text>, archived
 //	fake-services show <dir> <key>              an issue: its state, labels, and comments
 //	fake-services limit <dir> <seconds>         the quota of the tracker refuses its next call
 //	fake-services repo <dir> <repo> <edit>...   edits a repository on GitHub: check=<name>:<state>, strict, dismiss, public,
-//	                                            approvals=<n>; or a pull request: comment#<n>=<by>:<text>,
+//	                                            approvals=<n>, members=<a>,<b>; or a pull request: comment#<n>=<by>:<text>,
 //	                                            thread#<n>=<by>:<path>:<line>:<text>, state#<n>=CLOSED
 //	fake-services pulls <dir> <repo>            the pull requests of a repository, with their reviews
-//	fake-services up <unit>                     up of a setup unit, as a plugin runs it
+//	fake-services specify <argument>...         a command of specify, of spec-kit, in the working directory
 //	fake-services guard <workspace>             waits for a signal, and stops the daemon of the workspace
 //	fake-services orca <dir> <argument>...      a command of orca, whose workers run the program agent of dir
 //	fake-services orca-agent <dir> <worker>     the agent of a worker
@@ -52,7 +54,6 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -62,9 +63,8 @@ import (
 	"github.com/opstruss/flow/internal/config"
 	"github.com/opstruss/flow/internal/git"
 	"github.com/opstruss/flow/internal/runner/orca/orcatest"
-	"github.com/opstruss/flow/internal/tracker"
+	"github.com/opstruss/flow/internal/skill/speckit"
 	"github.com/opstruss/flow/internal/tracker/linear/lineartest"
-	"github.com/opstruss/flow/internal/workspace"
 )
 
 func main() {
@@ -80,7 +80,7 @@ func run(args []string) error {
 		return errors.New("no command")
 	}
 	cmd, args := args[0], args[1:]
-	need := map[string]int{"init": 2, "serve": 1, "issue": 2, "show": 2, "limit": 2, "up": 1, "guard": 1,
+	need := map[string]int{"init": 2, "serve": 1, "team": 1, "issue": 2, "show": 2, "limit": 2, "specify": 1, "guard": 1,
 		"repo": 3, "pulls": 2, "orca": 1, "orca-agent": 2, "orca-worker": 3, "orca-show": 1, "orca-app": 2}[cmd]
 	if len(args) < need {
 		return fmt.Errorf("%s takes %d arguments", cmd, need)
@@ -97,6 +97,8 @@ func run(args []string) error {
 		return initData(args[0], args[1])
 	case "serve":
 		return serve(args[0])
+	case "team":
+		return change(args[0], func(d *lineartest.Data) error { return team(d, args[1:]) })
 	case "issue":
 		return change(args[0], func(d *lineartest.Data) error { return edit(d, args[1], args[2:]) })
 	case "show":
@@ -114,8 +116,8 @@ func run(args []string) error {
 		return editRepo(args[0], args[1], args[2:])
 	case "pulls":
 		return showPulls(args[0], args[1])
-	case "up":
-		return up(args[0])
+	case "specify":
+		return specify(args)
 	case "guard":
 		return guard(args[0])
 	case "orca":
@@ -134,15 +136,6 @@ func run(args []string) error {
 	return fmt.Errorf("no command %s", cmd)
 }
 
-// states are the keys and types of the states of the file.
-func states(cfg *config.Config) [][2]string {
-	var out [][2]string
-	for _, s := range cfg.States {
-		out = append(out, [2]string{s.Key, s.Type})
-	}
-	return out
-}
-
 func initData(dir, file string) error {
 	dir, err := filepath.Abs(dir)
 	if err != nil {
@@ -156,8 +149,7 @@ func initData(dir, file string) error {
 	if err != nil {
 		return err
 	}
-	data, _ := team(cfg)
-	if err := save(dir, data); err != nil {
+	if err := save(dir, lineartest.Fresh(cfg.Tracker.Team)); err != nil {
 		return err
 	}
 	for _, name := range slices.Sorted(maps.Keys(cfg.Repos)) {
@@ -194,21 +186,6 @@ func initRepo(path string) error {
 		}
 	}
 	return nil
-}
-
-// team is the team of the tracker for the file, with what the unit tracker
-// gives for it.
-func team(cfg *config.Config) (lineartest.Data, tracker.Applied) {
-	data, a := lineartest.NewData(cfg.Tracker.Team, states(cfg))
-	for _, g := range []struct {
-		group string
-		names []string
-	}{{tracker.GroupType, slices.Sorted(maps.Keys(cfg.Types))}, {tracker.GroupProfile, slices.Sorted(maps.Keys(cfg.Profiles))}} {
-		for _, name := range g.names {
-			a.Labels[g.group][name] = data.LabelID(g.group + ":" + name)
-		}
-	}
-	return data, a
 }
 
 func save(dir string, data lineartest.Data) error {
@@ -248,17 +225,83 @@ func change(dir string, fn func(d *lineartest.Data) error) error {
 	return save(dir, data)
 }
 
+// keyOf is the key that a state with the name has in the file.
+func keyOf(name string) string { return strings.ReplaceAll(strings.ToLower(name), " ", "_") }
+
+// stateOf is the place of the state with the key.
+func stateOf(d *lineartest.Data, key string) (int, error) {
+	if i := slices.IndexFunc(d.States, func(st lineartest.State) bool { return keyOf(st.Name) == key }); i >= 0 {
+		return i, nil
+	}
+	return 0, fmt.Errorf("the team has no state %s", key)
+}
+
+// team shows the team, or changes it, as a person does.
+func team(d *lineartest.Data, edits []string) error {
+	for _, e := range edits {
+		what, value, _ := strings.Cut(e, "=")
+		if what == "label" {
+			d.Last++
+			d.Labels = append(d.Labels, lineartest.Label{ID: fmt.Sprintf("label-%d", d.Last), Name: value, Workspace: true})
+			continue
+		}
+		what, key, _ := strings.Cut(what, ":")
+		i, err := stateOf(d, key)
+		if err != nil {
+			return err
+		}
+		switch what {
+		case "name":
+			d.States[i].Name = value
+		case "place":
+			if d.States[i].Position, err = strconv.ParseFloat(value, 64); err != nil {
+				return err
+			}
+		case "gone":
+			d.States = slices.Delete(d.States, i, i+1)
+		default:
+			return fmt.Errorf("no edit %s of the team", what)
+		}
+	}
+	if len(edits) > 0 {
+		return nil
+	}
+	for _, st := range d.InOrder() {
+		fmt.Printf("state %s, %s\n", st.Name, st.Type)
+	}
+	var labels []string
+	for _, l := range d.Labels {
+		group := ""
+		for _, g := range d.Groups {
+			if g.ID == l.Group {
+				group = g.Name + ":"
+			}
+		}
+		if l.Workspace {
+			group = "of the workspace, "
+		}
+		labels = append(labels, "label "+group+l.Name)
+	}
+	slices.Sort(labels)
+	fmt.Println(strings.Join(labels, "\n"))
+	return nil
+}
+
 // edit adds an issue, or changes one, as a person does.
 func edit(d *lineartest.Data, key string, edits []string) error {
 	is := d.Issue(key)
 	if is == nil {
-		is = d.Add(key, "inbox")
+		is = d.Add(key, "Inbox")
 	}
 	for _, e := range edits {
 		name, value, _ := strings.Cut(e, "=")
 		switch {
 		case name == "state":
-			is.State = "state-" + value
+			i, err := stateOf(d, value)
+			if err != nil {
+				return err
+			}
+			is.State = d.States[i].ID
 		case name == "blocked":
 			is.BlockedBy = append(is.BlockedBy, value)
 		case name == "title":
@@ -272,10 +315,16 @@ func edit(d *lineartest.Data, key string, edits []string) error {
 		case strings.HasPrefix(e, "+"):
 			// A group takes one label.
 			id := d.LabelID(e[1:])
-			group := strings.SplitAfter(e[1:], ":")[0]
-			is.Labels = append(slices.DeleteFunc(is.Labels, func(l string) bool {
-				return strings.HasPrefix(l, "label-"+strings.Replace(group, ":", "-", 1))
-			}), id)
+			groupOf := func(id string) string {
+				for _, l := range d.Labels {
+					if l.ID == id {
+						return l.Group
+					}
+				}
+				return ""
+			}
+			group := groupOf(id)
+			is.Labels = append(slices.DeleteFunc(is.Labels, func(l string) bool { return l == id || group != "" && groupOf(l) == group }), id)
 		case strings.HasPrefix(e, "-"):
 			id := d.LabelID(e[1:])
 			is.Labels = slices.DeleteFunc(is.Labels, func(l string) bool { return l == id })
@@ -291,62 +340,58 @@ func show(d *lineartest.Data, key string) error {
 	if is == nil {
 		return fmt.Errorf("no issue %s", key)
 	}
-	fmt.Printf("state %s\nlabels %s\n", d.StateName(is), strings.Join(d.LabelNames(is), " "))
+	fmt.Printf("state %s\nlabels %s\n", keyOf(d.StateName(is)), strings.Join(d.LabelNames(is), " "))
 	for _, c := range d.CommentsOf(key) {
 		fmt.Printf("comment, %d edits:\n%s\n", c.Edits, c.Body)
 	}
 	return nil
 }
 
-// up plays up of a setup unit: it changes nothing, and gives the outputs
-// that the unit would give for the fake services.
-func up(unit string) error {
-	b, err := os.ReadFile(os.Getenv("OPSTRUSS_INPUTS"))
-	if err != nil {
-		return err
+// specify plays specify: init and integration install make the skills of an
+// integration, and what those share.
+func specify(args []string) error {
+	kind, skills := "", map[string]string{"claude": ".claude/skills", "codex": ".agents/skills"}
+	for i, a := range args {
+		if (a == "--integration" || a == "install" || a == "upgrade") && i+1 < len(args) {
+			kind = args[i+1]
+		}
 	}
+	if skills[kind] == "" {
+		return fmt.Errorf("specify %s", strings.Join(args, " "))
+	}
+	files := map[string]string{".specify/scripts/bash/common.sh": "#!/bin/sh\n"}
+	for _, name := range []string{"spec", "plan", "tasks"} {
+		files[".specify/templates/"+name+"-template.md"] = "# " + name + "\n"
+	}
+	for _, name := range speckit.Skills {
+		files[filepath.Join(skills[kind], name, "SKILL.md")] = name + "\n"
+	}
+	const state = ".specify/integration.json"
 	var in struct {
-		Name        string            `json:"name"`
-		Root        string            `json:"root"`
-		Config      jsontext.Value    `json:"config"`
-		Credentials map[string]string `json:"credentials"`
+		Version   string   `json:"version"`
+		Installed []string `json:"installed_integrations"`
 	}
-	if err := json.Unmarshal(b, &in); err != nil {
-		return err
+	if b, err := os.ReadFile(state); err == nil {
+		if err := json.Unmarshal(b, &in); err != nil {
+			return err
+		}
 	}
-	cfg, err := config.Load(in.Config)
+	in.Version, in.Installed = "1.4.5", append(slices.DeleteFunc(in.Installed, func(k string) bool { return k == kind }), kind)
+	b, err := json.Marshal(in)
 	if err != nil {
 		return err
 	}
-	digest := cfg.Digest(unit, in.Name)
-	var out any
-	switch unit {
-	case config.UnitTracker:
-		_, a := team(cfg)
-		a.Digest = digest
-		out = a
-	case config.UnitRepo:
-		work, err := cfg.WorkDir(in.Root, os.Getenv("OPSTRUSS_PROJECT"), runtime.GOOS)
-		if err != nil {
+	files[state] = string(b)
+	for name, text := range files {
+		if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
 			return err
 		}
-		clone := workspace.Dirs{Root: in.Root, Work: work}.CloneDir(cfg, in.Name)
-		token := in.Credentials[cfg.Identities[cfg.IdentityFor("author", "")].Secret]
-		if err := git.Clone(context.Background(), clone, cfg.Repos[in.Name].URL, token); err != nil {
+		if err := os.WriteFile(name, []byte(text), 0o644); err != nil {
 			return err
 		}
-		out = map[string]string{"digest": digest, "path": clone, "default_branch": "main", "visibility": "private"}
-	case config.UnitIdentity:
-		out = map[string]string{"digest": digest, "login": in.Name, "email": in.Name + "@users.noreply.example.invalid"}
-	case config.UnitSkill:
-		out = map[string]string{"digest": digest, "version": "0"}
-	default:
-		return fmt.Errorf("no unit %s", unit)
 	}
-	if b, err = json.Marshal(out); err != nil {
-		return err
-	}
-	return os.WriteFile(os.Getenv("OPSTRUSS_OUTPUT"), b, 0o600)
+	fmt.Println("Project ready.")
+	return nil
 }
 
 // guard stops the daemon of a workspace when the script ends, also one that
@@ -394,6 +439,10 @@ func hosts(dir string) map[string]http.Handler {
 			if !ok || user != "x-access-token" || !strings.HasPrefix(token, "ghp_") {
 				w.Header().Set("WWW-Authenticate", `Basic realm="GitHub"`)
 				http.Error(w, "no token", http.StatusUnauthorized)
+				return
+			}
+			if !member(dir, token, r.URL.Path) {
+				http.Error(w, "Repository not found.", http.StatusNotFound)
 				return
 			}
 			(&cgi.Handler{Path: filepath.Join(gitExecPath(), "git-http-backend"), Dir: dir,

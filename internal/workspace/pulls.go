@@ -343,27 +343,32 @@ func Conflict(ctx context.Context, cfg *config.Config, dirs Dirs, issue string) 
 }
 
 // Templates are the templates of a repository that agents fill: those of its
-// default branch, which no branch of an issue changes. kinds are the names
-// that one of several pull request templates may have.
-func (d Dirs) Templates(ctx context.Context, cfg *config.Config, name, branch string, kinds ...string) (t RepoTemplates, err error) {
+// default branch, which no branch of an issue changes. owners is the template
+// of pull requests that the owner gives the repositories that have none, and
+// kinds are the names that one of several may have. unclear are several of
+// which none has such a name.
+func (d Dirs) Templates(ctx context.Context, cfg *config.Config, name, branch, owners string, kinds ...string) (t RepoTemplates, unclear []string, err error) {
 	g := git.Git{Dir: d.CloneDir(cfg, name)}
 	ref := remoteRef(branch)
-	file, err := pullTemplate(ctx, g, ref, cfg.Repos[name].PRTemplate, kinds)
+	file, unclear, err := pullTemplate(ctx, g, ref, cfg.Repos[name].PRTemplate, kinds)
 	if err != nil {
-		return t, err
+		return t, nil, err
 	}
-	if file != "" {
+	switch {
+	case file != "":
 		ok := false
 		if t.Pull, ok, err = g.Show(ctx, ref, file); err != nil {
-			return t, err
+			return t, nil, err
 		}
 		if !ok {
-			return t, fmt.Errorf("%s of %s has no file %s, which repos.%s.pr_template names", branch, name, file, name)
+			return t, nil, fmt.Errorf("%s of %s has no file %s, which repos.%s.pr_template names", branch, name, file, name)
 		}
+	case len(unclear) == 0:
+		t.Pull = owners
 	}
 	text, ok, err := g.Show(ctx, ref, ".gitmessage")
 	if err != nil || !ok {
-		return t, err
+		return t, unclear, err
 	}
 	var lines []string
 	for _, l := range strings.Split(text, "\n") {
@@ -374,7 +379,7 @@ func (d Dirs) Templates(ctx context.Context, cfg *config.Config, name, branch st
 	if text = strings.TrimSpace(strings.Join(lines, "\n")); text != "" {
 		t.Commit = text + "\n"
 	}
-	return t, nil
+	return t, unclear, nil
 }
 
 // PullTemplateDoc and CommitTemplateDoc name the documents with the templates
@@ -386,40 +391,43 @@ func CommitTemplateDoc(repo string) string { return "commit-" + repo + ".txt" }
 
 // pullTemplate is the file of the template of pull requests of a repository,
 // where GitHub looks for it, or "". Of several, it is the one that is named
-// for a kind of issue.
-func pullTemplate(ctx context.Context, g git.Git, ref, configured string, kinds []string) (string, error) {
+// for a kind of issue; without one, it gives all of them.
+func pullTemplate(ctx context.Context, g git.Git, ref, configured string, kinds []string) (file string, several []string, err error) {
 	if configured != "" {
-		return configured, nil
+		return configured, nil, nil
 	}
 	for _, dir := range []string{".github", "", "docs"} {
 		names, err := g.Names(ctx, ref, dir)
 		if err != nil {
-			return "", err
+			return "", nil, err
 		}
 		for _, n := range names {
-			if base, ext, _ := strings.Cut(strings.ToLower(n), "."); base == "pull_request_template" && (ext == "md" || ext == "txt") {
-				return path.Join(dir, n), nil
+			if forge.IsPullTemplate(n) {
+				return path.Join(dir, n), nil, nil
 			}
 		}
 		for _, n := range names {
 			if strings.ToLower(n) != "pull_request_template" {
 				continue
 			}
-			several, err := g.Names(ctx, ref, path.Join(dir, n))
+			here, err := g.Names(ctx, ref, path.Join(dir, n))
 			if err != nil {
-				return "", err
+				return "", nil, err
 			}
 			for _, kind := range kinds {
-				for _, s := range several {
+				for _, s := range here {
 					if base, _, _ := strings.Cut(strings.ToLower(s), "."); kind != "" && base == strings.ToLower(kind) {
-						return path.Join(dir, n, s), nil
+						return path.Join(dir, n, s), nil, nil
 					}
 				}
 			}
-			if len(several) == 1 {
-				return path.Join(dir, n, several[0]), nil
+			for _, s := range here {
+				several = append(several, path.Join(dir, n, s))
 			}
 		}
 	}
-	return "", nil
+	if len(several) == 1 {
+		return several[0], nil, nil
+	}
+	return "", several, nil
 }

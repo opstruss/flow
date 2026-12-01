@@ -8,14 +8,14 @@
 
 # The opstruss of bin gives every run the proxy of the fake services.
 chmod 0755 bin/opstruss
-env PATH=$WORK/bin:$PATH
+chmod 0755 fakes/specify
+env PATH=$WORK/bin:$WORK/fakes:$PATH
 env HOME=$WORK/home
 env LINEAR_API_KEY=lin_api_fake GH_AUTHOR_TOKEN=ghp_author GH_REVIEWER_TOKEN=ghp_reviewer FLOW_HOOK_SECRET=hook-secret-value
 
-# The catalog, with setup units that the fake services play.
+# The catalog, as a copy that stays as it is.
 mkdir catalog services
 exec cp -R $FLOW/opstruss.catalog.yaml $FLOW/components $FLOW/plugins catalog
-exec cp -R $FLOW/tests/fake-services/plugins catalog
 exec sh -c 'opstruss-flow init ws --team ENG --repo app=https://github.com/acme/app.git --listen 127.0.0.1:$(fake-services port) --dev catalog'
 exec fake-services init services ws/opstruss-flow.yaml
 exec fake-services serve services &services&
@@ -220,6 +220,9 @@ https_proxy=$HTTPS_PROXY
 SSL_CERT_FILE=$WORK/services/ca.pem
 export PATH HTTPS_PROXY https_proxy SSL_CERT_FILE
 exec opstruss "$@"
+-- fakes/specify --
+#!/bin/sh
+exec fake-services specify "$@"
 -- ws/hold.txt --
 -- ws/workflows/probe.yaml --
 tasks:

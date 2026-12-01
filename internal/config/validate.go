@@ -77,6 +77,7 @@ func (c *Config) Validate() Errors {
 	k.identities()
 	k.types()
 	k.settings()
+	k.labels()
 	return k.errs
 }
 
@@ -809,6 +810,29 @@ func (k *checker) types() {
 	}
 }
 
+// labels checks that each name of a label is there once: a tracker may take
+// a name once, whatever groups its labels are in.
+func (k *checker) labels() {
+	taken := map[string]string{"type": "the label group of issue types", "profile": "the label group of issue profiles",
+		"run": "a label of the group " + k.c.Flow.Label, "stopped": "a label of the group " + k.c.Flow.Label}
+	take := func(path, name, what string) {
+		if other, dup := taken[name]; dup {
+			k.add(path, "%q is %s too, and a tracker takes the name of a label once", name, other)
+			return
+		}
+		taken[name] = what
+	}
+	if l := k.c.Flow.Label; l != "type" && l != "profile" {
+		take("/flow/label", l, "the label group of the flow")
+	}
+	for _, name := range sortedKeys(k.c.Types) {
+		take(pointer("types", name), name, "a type")
+	}
+	for _, name := range sortedKeys(k.c.Profiles) {
+		take(pointer("profiles", name), name, "a profile")
+	}
+}
+
 // settings checks defaults and profiles: each block names settings that a
 // stage reads, and every stage resolves, for each profile, to an agent with
 // that model and effort, with a reviewer who is not the author.
@@ -947,7 +971,7 @@ func (k *checker) forgeIdentity(path, name string) {
 	switch {
 	case !ok:
 		k.add(path, "no identity %q; identities are: %s", name, quoteList(sortedKeys(k.c.Identities)))
-	case id.Kind != "github" && id.Kind != "github-app":
+	case !id.Forge():
 		k.add(path, "the identity %q is of kind %s; this takes github or github-app", name, id.Kind)
 	}
 }

@@ -64,29 +64,35 @@ func (c *Call) accounts() (map[string]account, error) {
 
 // token is the token for GitHub of an identity.
 func (c *Call) token(ctx context.Context, cfg *config.Config, identity string) (string, error) {
+	t, err := c.tokenOf(ctx, cfg, identity)
+	return t.Text, err
+}
+
+// tokenOf is the token for GitHub of an identity, with what it may do.
+func (c *Call) tokenOf(ctx context.Context, cfg *config.Config, identity string) (github.Token, error) {
 	id := cfg.Identities[identity]
 	if id == nil {
-		return "", fmt.Errorf("no identity %q", identity)
+		return github.Token{}, fmt.Errorf("no identity %q", identity)
 	}
 	credentials, err := c.credentials()
 	if err != nil {
-		return "", err
+		return github.Token{}, err
 	}
 	secret := credentials[id.Secret]
 	if secret == "" {
-		return "", fmt.Errorf("no secret %s in credentials of the unit flow in opstruss.yaml, which holds the credential of the identity %s", id.Secret, identity)
+		return github.Token{}, fmt.Errorf("no secret %s in credentials of the unit flow in opstruss.yaml, which holds the credential of the identity %s", id.Secret, identity)
 	}
 	switch id.Kind {
 	case "github":
-		return secret, nil
+		return github.Token{Text: secret}, nil
 	case "github-app":
 		token, err := github.App{URL: githubURL, ID: id.AppID, Key: secret}.Token(ctx, id.InstallationID)
 		if err != nil {
-			return "", fmt.Errorf("the identity %s: %w", identity, err)
+			return github.Token{}, fmt.Errorf("the identity %s: %w", identity, err)
 		}
 		return token, nil
 	}
-	return "", fmt.Errorf("the identity %s is of kind %s, which is none of the forge", identity, id.Kind)
+	return github.Token{}, fmt.Errorf("the identity %s is of kind %s, which is none of the forge", identity, id.Kind)
 }
 
 // forge is the forge, as an identity.
@@ -406,7 +412,7 @@ func forgeReview(c *Call) error {
 	// A run that was cut off may have made it.
 	verdict := map[bool]string{true: "approved", false: "changes_requested"}[r.Approve]
 	there := slices.ContainsFunc(talk.Reviews, func(v forge.Review) bool {
-		return forge.SameLogin(v.Author, me) && v.Commit == r.Commit && v.Verdict == verdict && strings.TrimSpace(v.Body) == strings.TrimSpace(r.Body)
+		return forge.SameLogin(v.Author, me.Login) && v.Commit == r.Commit && v.Verdict == verdict && strings.TrimSpace(v.Body) == strings.TrimSpace(r.Body)
 	})
 	if !there {
 		in := forge.NewReview{Commit: r.Commit, Approve: r.Approve, Body: r.Body}
@@ -499,7 +505,7 @@ func forgeReply(c *Call) error {
 		}
 		i := slices.IndexFunc(talks[r.Repo].Threads, func(th forge.Thread) bool { return th.ID == r.Thread })
 		if i < 0 || slices.ContainsFunc(talks[r.Repo].Threads[i].Comments, func(cm forge.Comment) bool {
-			return forge.SameLogin(cm.Author, me) && strings.TrimSpace(cm.Body) == strings.TrimSpace(r.Body)
+			return forge.SameLogin(cm.Author, me.Login) && strings.TrimSpace(cm.Body) == strings.TrimSpace(r.Body)
 		}) {
 			continue
 		}

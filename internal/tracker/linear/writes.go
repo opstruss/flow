@@ -10,10 +10,10 @@ import (
 	"github.com/opstruss/flow/internal/tracker"
 )
 
-const whereQuery = `query Where($issue: String!, $groups: [ID!]!) {
+const whereQuery = `query Where($issue: String!, $labels: IssueLabelFilter!) {
   issue(id: $issue) {
     state { id }
-    labels(first: 5, filter: {parent: {id: {in: $groups}}}) { nodes { id } }
+    labels(first: 10, filter: $labels) { nodes { id } }
   }
 }`
 
@@ -21,10 +21,10 @@ const moveMutation = `mutation Move($issue: String!, $state: String!) {
   issueUpdate(id: $issue, input: {stateId: $state}) { success }
 }`
 
-const labelMutation = `mutation Label($issue: String!, $add: [String!]!, $remove: [String!]!, $groups: [ID!]!) {
+const labelMutation = `mutation Label($issue: String!, $add: [String!]!, $remove: [String!]!, $labels: IssueLabelFilter!) {
   issueUpdate(id: $issue, input: {addedLabelIds: $add, removedLabelIds: $remove}) {
     success
-    issue { labels(first: 5, filter: {parent: {id: {in: $groups}}}) { nodes { id } } }
+    issue { labels(first: 10, filter: $labels) { nodes { id } } }
   }
 }`
 
@@ -60,7 +60,7 @@ func (t *Tracker) where(ctx context.Context, issue, group string) (state string,
 			Labels labelNodes `json:"labels"`
 		} `json:"issue"`
 	}
-	err = t.Do(ctx, whereQuery, map[string]any{"issue": issue, "groups": []string{t.Applied.Groups[group]}}, &data)
+	err = t.Do(ctx, whereQuery, map[string]any{"issue": issue, "labels": t.labelFilter(group)}, &data)
 	return data.Issue.State.ID, data.Issue.Labels, err
 }
 
@@ -136,7 +136,7 @@ func (t *Tracker) label1(ctx context.Context, issue, group, add string, remove .
 		} `json:"issueUpdate"`
 	}
 	if err := t.Do(ctx, labelMutation, map[string]any{"issue": issue, "add": []string{add}, "remove": append([]string{}, remove...),
-		"groups": []string{t.Applied.Groups[group]}}, &data); err != nil {
+		"labels": t.labelFilter(group)}, &data); err != nil {
 		return err
 	}
 	if u := data.IssueUpdate; !u.Success || len(u.Issue.Labels.Nodes) != 1 || !u.Issue.Labels.has(add) {

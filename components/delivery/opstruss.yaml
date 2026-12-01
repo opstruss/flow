@@ -488,6 +488,7 @@ tasks:
           rejected: ${{ steps.?checks.?outputs.?rejected.orValue('') }}
           identities: ${{ units.identity.transformMap(k, v, v.outputs) }}
           branches: ${{ units.repo.transformMap(k, v, v.outputs.?default_branch.orValue('')) }}
+          templates: ${{ units.repo.transformMap(k, v, v.outputs.?pull_template.orValue('')) }}
           config: ${{ inputs.config }}
           root: ${{ inputs.root }}
           credentials: ${{ inputs.credentials }}

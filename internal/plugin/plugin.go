@@ -61,23 +61,8 @@ func (c *Call) WriteOutputs(v any) error {
 
 type task func(c *Call) error
 
-// tasks are the tasks of each plugin. A task that a later version of
-// OpsTruss Flow brings fails with what is missing, rather than doing
-// nothing.
-var tasks = map[string]map[string]task{
-	"core":     {},
-	"tracker":  {"plan": notBuilt, "up": notBuilt},
-	"repo":     {"plan": notBuilt, "up": notBuilt},
-	"identity": {"plan": notBuilt, "up": notBuilt},
-	"skill":    {"plan": notBuilt, "up": notBuilt},
-}
-
-func notBuilt(c *Call) error {
-	if _, err := c.Config(); err != nil {
-		return err
-	}
-	return fmt.Errorf("%s.%s is not built in opstruss-flow %s yet", c.Plugin, c.Task, version.Version)
-}
+// tasks are the tasks of each plugin.
+var tasks = map[string]map[string]task{"core": {}}
 
 // UsageError is a call that is not the call of a manifest.
 type UsageError struct{ msg string }

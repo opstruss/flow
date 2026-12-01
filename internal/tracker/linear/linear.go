@@ -53,6 +53,9 @@ func (e *Error) Error() string {
 // app behind the credential refused.
 const codeRateLimited = "RATELIMITED"
 
+// codeForbidden is the code of a call that the credential has no right to.
+const codeForbidden = "FORBIDDEN"
+
 // RetryAfter gives how long to wait after a call that the quota refused.
 func (e *Error) RetryAfter() (time.Duration, bool) { return e.Wait, e.Code == codeRateLimited }
 
