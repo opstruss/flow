@@ -16,6 +16,6 @@ outputs:
   version: {type: string, description: 'The version of spec-kit'}
 tasks:
   plan:
-    run: [opstruss-flow, plugin, --catalog, 0.0.1-dev, skill, plan]
+    run: [opstruss-flow, plugin, --catalog, 0.0.1, skill, plan]
   up:
-    run: [opstruss-flow, plugin, --catalog, 0.0.1-dev, skill, up]
+    run: [opstruss-flow, plugin, --catalog, 0.0.1, skill, up]

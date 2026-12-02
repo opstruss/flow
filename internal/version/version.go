@@ -8,7 +8,7 @@ import "fmt"
 // manifest of the catalog gives the same version when it calls the binary,
 // and a test keeps the two equal. A release sets it to the version of its
 // tag, and the commit after it to the next version with -dev.
-const Version = "0.0.1-dev"
+const Version = "0.0.1"
 
 // Config is the version of opstruss-flow.yaml that this build reads.
 const Config = 1

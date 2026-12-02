@@ -21,6 +21,6 @@ outputs:
   teams: {type: array, items: {type: string}, description: 'The keys of every team of the tracker'}
 tasks:
   plan:
-    run: [opstruss-flow, plugin, --catalog, 0.0.1-dev, tracker, plan]
+    run: [opstruss-flow, plugin, --catalog, 0.0.1, tracker, plan]
   up:
-    run: [opstruss-flow, plugin, --catalog, 0.0.1-dev, tracker, up]
+    run: [opstruss-flow, plugin, --catalog, 0.0.1, tracker, up]
