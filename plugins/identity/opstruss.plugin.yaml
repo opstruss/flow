@@ -22,6 +22,6 @@ outputs:
   email: {type: string, description: 'The address that its commits carry, for an identity without git'}
 tasks:
   plan:
-    run: [opstruss-flow, plugin, --catalog, 0.0.1, identity, plan]
+    run: [opstruss-flow, plugin, --catalog, 0.0.2-dev, identity, plan]
   up:
-    run: [opstruss-flow, plugin, --catalog, 0.0.1, identity, up]
+    run: [opstruss-flow, plugin, --catalog, 0.0.2-dev, identity, up]

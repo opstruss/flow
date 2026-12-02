@@ -12,7 +12,7 @@ tasks:
       root: {type: string, required: true, description: 'The directory of the workspace'}
     outputs:
       handle: {type: string}
-    run: [opstruss-flow, plugin, --catalog, 0.0.1, runner, coordinator]
+    run: [opstruss-flow, plugin, --catalog, 0.0.2-dev, runner, coordinator]
   start:
     description: Starts the worker of a step, or gives the one that its request started
     inputs:
@@ -32,7 +32,7 @@ tasks:
     outputs:
       worker: {type: string, description: 'The id of the worker'}
       orca_run: {type: string, description: 'The Orca Run of the issue'}
-    run: [opstruss-flow, plugin, --catalog, 0.0.1, runner, start]
+    run: [opstruss-flow, plugin, --catalog, 0.0.2-dev, runner, start]
   wait:
     description: Waits until the worker of a step ends, or limits.step_timeout passes, and stops it on a cancel
     timeout: 24h
@@ -49,7 +49,7 @@ tasks:
       summary: {type: string, description: 'The report of the worker, or why there is none'}
       denied: {type: array, items: {type: string}, description: 'The prompts for permission that were refused'}
       reset_at: {type: string, description: 'Until when the provider of the agent refuses, if that is known'}
-    run: [opstruss-flow, plugin, --catalog, 0.0.1, runner, wait]
+    run: [opstruss-flow, plugin, --catalog, 0.0.2-dev, runner, wait]
   end:
     description: Takes away what the agent had in the folder for the time of the step, and counts the tokens that it used
     inputs:
@@ -61,22 +61,22 @@ tasks:
       root: {type: string, required: true, description: 'The directory of the workspace'}
     outputs:
       usage: {type: object, description: 'The tokens by model'}
-    run: [opstruss-flow, plugin, --catalog, 0.0.1, runner, end]
+    run: [opstruss-flow, plugin, --catalog, 0.0.2-dev, runner, end]
   stop:
     description: Stops a worker that still runs
     inputs:
       worker: {type: string, required: true}
       config: {type: object, required: true, description: 'opstruss-flow.yaml, as fromYAML reads it'}
-    run: [opstruss-flow, plugin, --catalog, 0.0.1, runner, stop]
+    run: [opstruss-flow, plugin, --catalog, 0.0.2-dev, runner, stop]
   release:
     description: Lets a worker go, with its terminal, and stops one that still runs
     inputs:
       worker: {type: string, required: true}
       config: {type: object, required: true, description: 'opstruss-flow.yaml, as fromYAML reads it'}
-    run: [opstruss-flow, plugin, --catalog, 0.0.1, runner, release]
+    run: [opstruss-flow, plugin, --catalog, 0.0.2-dev, runner, release]
   forget:
     description: Lets the folder of a role go once its issue is done
     inputs:
       folder: {type: string, required: true}
       config: {type: object, required: true, description: 'opstruss-flow.yaml, as fromYAML reads it'}
-    run: [opstruss-flow, plugin, --catalog, 0.0.1, runner, forget]
+    run: [opstruss-flow, plugin, --catalog, 0.0.2-dev, runner, forget]

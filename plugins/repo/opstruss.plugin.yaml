@@ -28,6 +28,6 @@ outputs:
   pull_template: {type: string, description: 'The template of pull requests that the owner gives the repositories that have none, or nothing'}
 tasks:
   plan:
-    run: [opstruss-flow, plugin, --catalog, 0.0.1, repo, plan]
+    run: [opstruss-flow, plugin, --catalog, 0.0.2-dev, repo, plan]
   up:
-    run: [opstruss-flow, plugin, --catalog, 0.0.1, repo, up]
+    run: [opstruss-flow, plugin, --catalog, 0.0.2-dev, repo, up]

@@ -29,7 +29,7 @@ tasks:
       cleanup: {type: object, description: 'The issues with a folder to remove: issue, record, and stopped'}
       forget: {type: object, description: 'The issues of which only kv keeps something: record and stopped'}
       wait: {type: string, description: 'How long the tracker asked to wait, as 5m0s, or nothing'}
-    run: [opstruss-flow, plugin, --catalog, 0.0.1, core, dispatch]
+    run: [opstruss-flow, plugin, --catalog, 0.0.2-dev, core, dispatch]
   stop:
     description: 'Tells an issue that it stopped: a comment that says why, and the label stopped in place of run'
     inputs:
@@ -39,7 +39,7 @@ tasks:
       root: {type: string, required: true, description: 'The directory of the workspace'}
       credentials: {type: object, sensitive: true, default: {}, description: 'The value of each secret that opstruss-flow.yaml names'}
       tracker: {type: object, required: true, description: 'The outputs of the unit tracker'}
-    run: [opstruss-flow, plugin, --catalog, 0.0.1, core, stop]
+    run: [opstruss-flow, plugin, --catalog, 0.0.2-dev, core, stop]
   move:
     description: 'Moves an issue from one state to another, with the comments and the type that it gets there, unless a person moved it'
     inputs:
@@ -54,7 +54,7 @@ tasks:
       tracker: {type: object, required: true, description: 'The outputs of the unit tracker'}
     outputs:
       moved: {type: boolean, description: 'Whether it is in the state now'}
-    run: [opstruss-flow, plugin, --catalog, 0.0.1, core, move]
+    run: [opstruss-flow, plugin, --catalog, 0.0.2-dev, core, move]
   tell:
     description: 'Writes the one comment of an issue that says where it is'
     inputs:
@@ -64,7 +64,7 @@ tasks:
       root: {type: string, required: true, description: 'The directory of the workspace'}
       credentials: {type: object, sensitive: true, default: {}, description: 'The value of each secret that opstruss-flow.yaml names'}
       tracker: {type: object, required: true, description: 'The outputs of the unit tracker'}
-    run: [opstruss-flow, plugin, --catalog, 0.0.1, core, tell]
+    run: [opstruss-flow, plugin, --catalog, 0.0.2-dev, core, tell]
   begin:
     description: 'Checks that a stage may begin, and takes it into the record of its issue'
     inputs:
@@ -84,7 +84,7 @@ tasks:
       record: {type: object, description: 'The record to write in place of before'}
       before: {type: object}
       facts: {type: object, description: 'What the status of the issue says'}
-    run: [opstruss-flow, plugin, --catalog, 0.0.1, core, begin]
+    run: [opstruss-flow, plugin, --catalog, 0.0.2-dev, core, begin]
   folder:
     description: 'Makes the folder of the role of a stage ready: its documents, skills, and settings, and the setup of the repositories'
     inputs:
@@ -101,7 +101,7 @@ tasks:
       root: {type: string, required: true, description: 'The directory of the workspace'}
       credentials: {type: object, sensitive: true, default: {}, description: 'The value of each secret that opstruss-flow.yaml names'}
       tracker: {type: object, required: true, description: 'The outputs of the unit tracker'}
-    run: [opstruss-flow, plugin, --catalog, 0.0.1, core, folder]
+    run: [opstruss-flow, plugin, --catalog, 0.0.2-dev, core, folder]
   builtin:
     description: 'Gives the steps of the built-in workflow of a stage, for the type of the issue'
     inputs:
@@ -114,7 +114,7 @@ tasks:
       steps: {type: array, items: {type: object}, description: 'Each step: id, skill, prompt, files, and result'}
       check: {type: boolean, description: 'Whether the checks of the repositories come after them'}
       merge: {type: boolean, description: 'Whether the stage merges, and the steps are for a conflict'}
-    run: [opstruss-flow, plugin, --catalog, 0.0.1, core, builtin]
+    run: [opstruss-flow, plugin, --catalog, 0.0.2-dev, core, builtin]
   finish:
     description: 'Checks what a stage left, takes what it wrote, and decides where its issue goes'
     inputs:
@@ -147,7 +147,7 @@ tasks:
       work: {type: object, description: 'What is published: publications and reviews, by the repository, and replies'}
       named: {type: object, description: 'The record with the names of what is published, to write in place of before'}
       again: {type: object, description: 'The step that goes on: key, step, before, and why, as cut'}
-    run: [opstruss-flow, plugin, --catalog, 0.0.1, core, finish]
+    run: [opstruss-flow, plugin, --catalog, 0.0.2-dev, core, finish]
   published:
     description: 'Takes what was published into the record of its issue, and stops an issue whose publication was refused'
     inputs:
@@ -165,7 +165,7 @@ tasks:
       record: {type: object, description: 'The record to write in place of before'}
       before: {type: object}
       end: {type: object, description: 'How the stage ends, as the outputs of finish'}
-    run: [opstruss-flow, plugin, --catalog, 0.0.1, core, published]
+    run: [opstruss-flow, plugin, --catalog, 0.0.2-dev, core, published]
   step:
     description: 'Makes the folder of the role ready for a step of an agent, and says how it starts, unless it is done'
     inputs:
@@ -193,7 +193,7 @@ tasks:
       session_before: {type: object}
       start: {type: object, description: 'title, folder, prompt, request, follow_up, and since, for the runner'}
       facts: {type: object, description: 'What the status of the issue says'}
-    run: [opstruss-flow, plugin, --catalog, 0.0.1, core, step]
+    run: [opstruss-flow, plugin, --catalog, 0.0.2-dev, core, step]
   step-end:
     description: 'Judges how a step ended: from the report of its worker, and from what it left'
     inputs:
@@ -223,7 +223,7 @@ tasks:
       agent: {type: string, description: 'The agent to leave alone, or nothing'}
       pause: {type: string, description: 'For how long, as 15m0s'}
       facts: {type: object, description: 'What the status of an issue that waits says, or nothing'}
-    run: [opstruss-flow, plugin, --catalog, 0.0.1, core, step-end]
+    run: [opstruss-flow, plugin, --catalog, 0.0.2-dev, core, step-end]
   check:
     description: 'Runs check of each repository that the branch changed'
     inputs:
@@ -238,7 +238,7 @@ tasks:
       key: {type: string, description: 'The key in kv of the step that goes on, or nothing'}
       step: {type: object, description: 'What kv holds of it in place of before'}
       before: {type: object}
-    run: [opstruss-flow, plugin, --catalog, 0.0.1, core, check]
+    run: [opstruss-flow, plugin, --catalog, 0.0.2-dev, core, check]
   tasks-left:
     description: 'Counts the tasks of tasks.md that are not done, and whether the last step lowered that count'
     inputs:
@@ -250,7 +250,7 @@ tasks:
     outputs:
       left: {type: integer}
       progress: {type: boolean}
-    run: [opstruss-flow, plugin, --catalog, 0.0.1, core, tasks-left]
+    run: [opstruss-flow, plugin, --catalog, 0.0.2-dev, core, tasks-left]
   folders:
     description: 'Gives the folders of the roles of an issue, which the runner knows'
     inputs:
@@ -259,14 +259,14 @@ tasks:
       root: {type: string, required: true, description: 'The directory of the workspace'}
     outputs:
       folders: {type: array, items: {type: string}}
-    run: [opstruss-flow, plugin, --catalog, 0.0.1, core, folders]
+    run: [opstruss-flow, plugin, --catalog, 0.0.2-dev, core, folders]
   remove:
     description: 'Removes the folder of an issue that is over, and archives its record'
     inputs:
       issue: {type: string, required: true, description: 'The key of the issue, as ENG-12'}
       config: {type: object, required: true, description: 'opstruss-flow.yaml, as fromYAML reads it'}
       root: {type: string, required: true, description: 'The directory of the workspace'}
-    run: [opstruss-flow, plugin, --catalog, 0.0.1, core, remove]
+    run: [opstruss-flow, plugin, --catalog, 0.0.2-dev, core, remove]
   git:
     description: 'Changes the refs or the worktrees of one clone'
     inputs:
@@ -286,4 +286,4 @@ tasks:
       head: {type: string, description: 'The commit that publish pushed'}
       others: {type: integer, description: 'How many commits of others it took in'}
       refused: {type: string, description: 'Why it pushed nothing, for a person to see to, or nothing'}
-    run: [opstruss-flow, plugin, --catalog, 0.0.1, core, git]
+    run: [opstruss-flow, plugin, --catalog, 0.0.2-dev, core, git]
